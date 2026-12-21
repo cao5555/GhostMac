@@ -1,0 +1,43 @@
+diff --git a/crates/metal2vulkan/src/spirv/serialize/mod.rs b/crates/metal2vulkan/src/spirv/serialize/mod.rs
+index b9e5aa1..dd5cc4b 100644
+--- a/crates/metal2vulkan/src/spirv/serialize/mod.rs
++++ b/crates/metal2vulkan/src/spirv/serialize/mod.rs
+@@ -992,7 +992,13 @@ impl Ser<'_> {
+             ExecMode::LocalSize { x, y, z } => plain(w, M::LocalSize, &[x, y, z]),
+             ExecMode::DerivativeGroupLinear => plain(w, M::DerivativeGroupLinearKHR, &[]),
+             ExecMode::SignedZeroInfNanPreserve { width } => {
+-                plain(w, M::SignedZeroInfNanPreserve, &[u32::from(width)])
++                #[cfg(not(target_os = "macos"))]
++                plain(w, M::SignedZeroInfNanPreserve, &[u32::from(width)])?;
++                #[cfg(target_os = "macos")]
++                {
++                    let _ = width;
++                }
++                Ok(())
+             }
+             ExecMode::DenormPreserve { width } => plain(w, M::DenormPreserve, &[u32::from(width)]),
+             ExecMode::RoundingModeRte { width } => {
+@@ -1234,7 +1240,10 @@ impl Ser<'_> {
+                         ..
+                     } = &n.inst
+                     {
++                        #[cfg(not(target_os = "macos"))]
+                         self.decorate(w, self.val(r)?, Decoration::NoContraction, &[])?;
++                        #[cfg(target_os = "macos")]
++                        let _ = r;
+                     }
+                     // A value carrying a non-uniform descriptor element to its consumer
+                     // (VUID-RuntimeSpirv-None-10148 and VUID-RuntimeSpirv-subgroupSize-10149).
+@@ -1597,6 +1606,12 @@ impl Ser<'_> {
+                     .ok()
+                     .and_then(|at| self.controls.get(at))
+                     .map_or(Unrolling::Driver, |&(_, u)| u);
++                // On macOS KosmicKrisp, NIR force-unrolling large QuartzCore ubershader loops
++                // (e.g. fixed_frag_lph_cpf) explodes MSL output to 8.5 MB / 225K lines and
++                // OOM-kills Apple's MTLCompilerService over XPC. Emit DontUnroll so loops stay
++                // compact in MSL and let Apple's Metal compiler optimize them natively.
++                #[cfg(target_os = "macos")]
++                let unrolling = Unrolling::DontUnroll;
+                 let (merge, cont) = (self.ids.block(merge)?, self.ids.block(cont)?);
+                 match unrolling.literal() {
+                     Some(n) => w.inst(Op::LoopMerge, &[merge, cont, unrolling.control(), n])?,

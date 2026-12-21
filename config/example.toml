@@ -1,0 +1,82 @@
+# mac-touch-vm Configuration Example
+# Copy to config/local.toml and fill in real paths before running M1+.
+# NEVER commit Apple ID credentials, signing keys, or production secrets here.
+
+[host]
+# Warn if Ollama is running before starting the 8 GB guest (16 GB host budget).
+warn_if_ollama_running = true
+log_dir = "./logs"
+
+[vm]
+# Path to the READ-ONLY original VM bundle (never modified in place).
+source_bundle = "<PLACEHOLDER: /path/to/original-vm-bundle>"
+# Working copy directory where experiments run after manifest verification.
+work_bundle_dir = "./vm-copies/active"
+# Optional SHA-256 manifest file inside source_bundle to verify before copying.
+manifest_file = "manifest.sha256"
+
+# Custom QEMU (built from third_party/qemu + qemu-patches/)
+qemu_bin = "./third_party/qemu/build/qemu-system-aarch64"
+machine = "vmapple"
+accel = "hvf"
+cpu = "host"
+# Fixed 8 GB RAM for guest
+memory_mb = 8192
+smp = 6
+
+# Apple pre-boot firmware & VM storage (vmapple2)
+avpbooter_bin = "/System/Library/Frameworks/Virtualization.framework/Resources/AVPBooter.vmapple2.bin"
+aux_img = "<PLACEHOLDER: aux.img.trimmed>"
+disk_img = "<PLACEHOLDER: disk.img>"
+# Optional custom DTB / identity overrides (applied via qemu-patches/ in M1)
+custom_dtb = "<PLACEHOLDER: optional /path/to/custom.dtb>"
+machine_uuid = "<PLACEHOLDER: extracted via contrib/vmapple/uuid.sh>"
+
+# Headless control sockets
+qmp_socket = "./tmp/qmp.sock"
+serial_log = "./logs/serial.log"
+# Custom SHM framebuffer + MT touch sockets (added via qemu-patches/ in M2/M3)
+shm_frame_path = "./tmp/vmapple-fb.shm"
+touch_inject_socket = "./tmp/vmapple-mt.sock"
+
+# Baseline M2 VNC port (127.0.0.1 only, disabled once SHM feeder is active)
+vnc_baseline_enable = false
+vnc_bind = "127.0.0.1:0"
+
+[display]
+# Single Built-in Display geometry (Xiaomi Pad 7S Pro 3:2 aspect)
+width = 2560
+height = 1708
+fps = 60
+pixel_format = "BGRA8"
+
+[video]
+codec = "hevc" # "hevc" or "h264"
+bitrate_kbps = 25000
+max_bitrate_kbps = 35000
+keyframe_interval_sec = 1.5
+realtime = true
+allow_frame_reordering = false
+max_frame_delay_count = 0
+
+[transport]
+# Prefer USB-C (USB network / adb tunnel); Wi-Fi is fallback only.
+mode = "udp" # "udp" or "tcp" (adb forward fallback)
+tablet_host = "127.0.0.1"
+video_port = 19000
+touch_port = 19001
+control_port = 19002
+mtu_payload_bytes = 1200
+
+[touch]
+# Coordinate mapping from Android tablet normalized [0..1] to guest panel [0..1].
+# Rotation in degrees: 0, 90, 180, 270
+rotation_deg = 0
+flip_x = false
+flip_y = false
+# Affine calibration parameters (updated by scripts/calibrate-touch.sh)
+scale_x = 1.0
+scale_y = 1.0
+offset_x = 0.0
+offset_y = 0.0
+max_slots = 10

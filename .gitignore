@@ -1,0 +1,59 @@
+# OS & build artifacts
+.DS_Store
+*.log
+*.pid
+*.sock
+*.shm
+*.o
+*.ko
+*.mod*
+modules.order
+Module.symvers
+logs/
+tmp/
+
+# Secrets, keys & local config (NEVER commit)
+config/local.toml
+*.key
+*.pem
+*.p12
+*.keystore
+*.jks
+*_id_ed25519*
+*_id_rsa*
+
+# Apple proprietary images, firmware, rootfs & VM copies (NEVER commit)
+downloads/
+vm-base/
+vm-copies/
+ikernel-bridge/mac-pro-rootfs/
+ikernel-bridge/linux-vm/*.qcow2
+ikernel-bridge/linux-vm/*.img
+ikernel-bridge/linux-vm/*.fd
+ikernel-bridge/linux-vm/vmlinuz-*
+ikernel-bridge/linux-vm/initramfs-*
+*.img
+*.raw
+*.qcow2
+*.dmg
+*.ipsw
+*.bin
+*.blob
+
+# Upstream source trees & compiled binaries (use patches/ instead)
+third_party/
+ikernel-bridge/src/
+ikernel-bridge/dist/
+
+# Internal session scratch notes
+docs/SESSION-NOTES.md
+
+# Swift & Android build outputs
+feeder/.build/
+feeder/.swiftpm/
+android/.gradle/
+android/build/
+android/build-cli/
+android/app/build/
+android/local.properties
+*.apk

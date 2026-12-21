@@ -1,0 +1,368 @@
+diff --git a/configs/devices/aarch64-softmmu/default.mak b/configs/devices/aarch64-softmmu/default.mak
+index ad8028c..a7c7822 100644
+--- a/configs/devices/aarch64-softmmu/default.mak
++++ b/configs/devices/aarch64-softmmu/default.mak
+@@ -9,4 +9,4 @@ include ../arm-softmmu/default.mak
+ # CONFIG_XLNX_VERSAL=n
+ # CONFIG_SBSA_REF=n
+ # CONFIG_NPCM8XX=n
+-CONFIG_VMAPPLE=n
++CONFIG_VMAPPLE=y
+diff --git a/hw/display/apple-gfx-mmio.m b/hw/display/apple-gfx-mmio.m
+index dcd0461..aa696f3 100644
+--- a/hw/display/apple-gfx-mmio.m
++++ b/hw/display/apple-gfx-mmio.m
+@@ -16,10 +16,12 @@
+ #include "qemu/log.h"
+ #include "qemu/aio-wait.h"
+ #include "hw/core/sysbus.h"
++#include "hw/core/boards.h"
+ #include "hw/core/irq.h"
+ #include "apple-gfx.h"
+ #include "trace.h"
+ 
++#import <objc/runtime.h>
+ #import <ParavirtualizedGraphics/ParavirtualizedGraphics.h>
+ 
+ OBJECT_DECLARE_SIMPLE_TYPE(AppleGFXMMIOState, APPLE_GFX_MMIO)
+@@ -34,8 +36,19 @@
+ typedef bool(^IOSFCMapMemory)(uint64_t phys, uint64_t len, bool ro, void **va,
+                               void *, void *);
+ 
++typedef struct PGGuestPhysicalRange_s {
++    uint64_t physicalAddress;
++    uint64_t physicalLength;
++    void *hostAddress;
++} PGGuestPhysicalRange_t;
++
++@interface PGMemoryMapDescriptor : NSObject
++- (void)addRange:(PGGuestPhysicalRange_t)range;
++@end
++
+ @interface PGDeviceDescriptor (IOSurfaceMapper)
+ @property (readwrite, nonatomic) bool usingIOSurfaceMapper;
++@property (readwrite, nonatomic, retain, nullable) PGMemoryMapDescriptor *memoryMapDescriptor;
+ @end
+ 
+ @interface PGIOSurfaceHostDeviceDescriptor : NSObject
+@@ -43,6 +56,7 @@ -(PGIOSurfaceHostDeviceDescriptor *)init;
+ @property (readwrite, nonatomic, copy, nullable) IOSFCMapMemory mapMemory;
+ @property (readwrite, nonatomic, copy, nullable) IOSFCUnmapMemory unmapMemory;
+ @property (readwrite, nonatomic, copy, nullable) IOSFCRaiseInterrupt raiseInterrupt;
++@property (readwrite, nonatomic, retain, nullable) PGMemoryMapDescriptor *memoryMapDescriptor;
+ @end
+ 
+ @interface PGIOSurfaceHostDevice : NSObject
+@@ -176,26 +190,46 @@ static bool apple_gfx_mmio_unmap_surface_memory(void *ptr)
+     return true;
+ }
+ 
++static PGMemoryMapDescriptor *apple_gfx_create_memory_map_descriptor(void)
++{
++    Class cls = objc_getClass("PGMemoryMapDescriptor");
++    if (!cls || !current_machine || !current_machine->ram) {
++        return nil;
++    }
++    PGMemoryMapDescriptor *memmap = [cls new];
++    PGGuestPhysicalRange_t range = {
++        .physicalAddress = current_machine->ram->addr,
++        .physicalLength = memory_region_size(current_machine->ram),
++        .hostAddress = memory_region_get_ram_ptr(current_machine->ram),
++    };
++    [memmap addRange:range];
++    return memmap;
++}
++
+ static PGIOSurfaceHostDevice *apple_gfx_prepare_iosurface_host_device(
+-    AppleGFXMMIOState *s)
++    AppleGFXMMIOState *s, PGMemoryMapDescriptor *memmap)
+ {
+     PGIOSurfaceHostDeviceDescriptor *iosfc_desc =
+         [PGIOSurfaceHostDeviceDescriptor new];
+     PGIOSurfaceHostDevice *iosfc_host_dev;
+ 
+-    iosfc_desc.mapMemory =
+-        ^bool(uint64_t phys, uint64_t len, bool ro, void **va, void *e, void *f) {
+-            *va = apple_gfx_mmio_map_surface_memory(phys, len, ro);
++    if (memmap && [iosfc_desc respondsToSelector:@selector(setMemoryMapDescriptor:)]) {
++        iosfc_desc.memoryMapDescriptor = memmap;
++    } else {
++        iosfc_desc.mapMemory =
++            ^bool(uint64_t phys, uint64_t len, bool ro, void **va, void *e, void *f) {
++                *va = apple_gfx_mmio_map_surface_memory(phys, len, ro);
+ 
+-            trace_apple_gfx_iosfc_map_memory(phys, len, ro, va, e, f, *va);
++                trace_apple_gfx_iosfc_map_memory(phys, len, ro, va, e, f, *va);
+ 
+-            return *va != NULL;
+-        };
++                return *va != NULL;
++            };
+ 
+-    iosfc_desc.unmapMemory =
+-        ^bool(void *va, void *b, void *c, void *d, void *e, void *f) {
+-            return apple_gfx_mmio_unmap_surface_memory(va);
+-        };
++        iosfc_desc.unmapMemory =
++            ^bool(void *va, void *b, void *c, void *d, void *e, void *f) {
++                return apple_gfx_mmio_unmap_surface_memory(va);
++            };
++    }
+ 
+     iosfc_desc.raiseInterrupt = ^bool(uint32_t vector) {
+         trace_apple_gfx_iosfc_raise_irq(vector);
+@@ -215,6 +249,7 @@ static void apple_gfx_mmio_realize(DeviceState *dev, Error **errp)
+     @autoreleasepool {
+         AppleGFXMMIOState *s = APPLE_GFX_MMIO(dev);
+         PGDeviceDescriptor *desc = [PGDeviceDescriptor new];
++        PGMemoryMapDescriptor *memmap = apple_gfx_create_memory_map_descriptor();
+ 
+         desc.raiseInterrupt = ^(uint32_t vector) {
+             trace_apple_gfx_raise_irq(vector);
+@@ -222,14 +257,18 @@ static void apple_gfx_mmio_realize(DeviceState *dev, Error **errp)
+                                     raise_irq_bh, &s->irq_gfx);
+         };
+ 
++        if (memmap && [desc respondsToSelector:@selector(setMemoryMapDescriptor:)]) {
++            desc.memoryMapDescriptor = memmap;
++        }
+         desc.usingIOSurfaceMapper = true;
+-        s->pgiosfc = apple_gfx_prepare_iosurface_host_device(s);
++        s->pgiosfc = apple_gfx_prepare_iosurface_host_device(s, memmap);
+ 
+         if (!apple_gfx_common_realize(&s->common, dev, desc, errp)) {
+             [s->pgiosfc release];
+             s->pgiosfc = nil;
+         }
+ 
++        [memmap release];
+         [desc release];
+         desc = nil;
+     }
+diff --git a/hw/display/apple-gfx.m b/hw/display/apple-gfx.m
+index 0e91a5a..8321208 100644
+--- a/hw/display/apple-gfx.m
++++ b/hw/display/apple-gfx.m
+@@ -16,6 +16,7 @@
+ #include "qemu/cutils.h"
+ #include "qemu/log.h"
+ #include "qapi/qapi-builtin-type-infos.h"
++#include "qom/object.h"
+ #include "hw/core/qdev-prop-internal.h"
+ #include "qapi/visitor.h"
+ #include "qapi/error.h"
+@@ -601,6 +602,10 @@ void apple_gfx_common_init(Object *obj, AppleGFXState *s, const char* obj_name)
+ static void apple_gfx_register_task_mapping_handlers(AppleGFXState *s,
+                                                      PGDeviceDescriptor *desc)
+ {
++    if ([desc respondsToSelector:@selector(memoryMapDescriptor)] &&
++        [desc performSelector:@selector(memoryMapDescriptor)] != nil) {
++        return;
++    }
+     desc.createTask = ^(uint64_t vmSize, void * _Nullable * _Nonnull baseAddress) {
+         PGTask_t *task = apple_gfx_new_task(s, vmSize);
+         *baseAddress = (void *)task->address;
+@@ -769,7 +774,7 @@ bool apple_gfx_common_realize(AppleGFXState *s, DeviceState *dev,
+ 
+     s->cursor_show = true;
+ 
+-    s->pgdev = PGNewDeviceWithDescriptor(desc);
++    s->pgdev = PGCreateDeviceWithDescriptor(desc);
+ 
+     disp_desc = apple_gfx_prepare_display_descriptor(s);
+     /*
+diff --git a/hw/vmapple/vmapple.c b/hw/vmapple/vmapple.c
+index 607181f..7ad7048 100644
+--- a/hw/vmapple/vmapple.c
++++ b/hw/vmapple/vmapple.c
+@@ -68,6 +68,9 @@ struct VMAppleMachineState {
+     MemoryRegion fw_mr;
+     MemoryRegion ecam_alias;
+     uint64_t uuid;
++    char *serial;
++    char *model;
++    char *soc_name;
+ };
+ 
+ #define TYPE_VMAPPLE_MACHINE   MACHINE_TYPE_NAME("vmapple")
+@@ -194,6 +197,15 @@ static bool create_cfg(VMAppleMachineState *vms, MemoryRegion *mem,
+     qdev_prop_set_uint64(vms->cfg, "ecid", vms->uuid);
+     qdev_prop_set_uint64(vms->cfg, "ram-size", machine->ram_size);
+     qdev_prop_set_uint32(vms->cfg, "rnd", rnd);
++    if (vms->serial) {
++        qdev_prop_set_string(vms->cfg, "serial", vms->serial);
++    }
++    if (vms->model) {
++        qdev_prop_set_string(vms->cfg, "model", vms->model);
++    }
++    if (vms->soc_name) {
++        qdev_prop_set_string(vms->cfg, "soc_name", vms->soc_name);
++    }
+ 
+     if (!sysbus_realize_and_unref(cfg, errp)) {
+         error_prepend(errp, "Error creating vmapple cfg device: ");
+@@ -571,6 +583,42 @@ static GlobalProperty vmapple_compat_defaults[] = {
+     { TYPE_XHCI_PCI, "conditional-intr-mapping", "on" },
+ };
+ 
++static char *vmapple_get_serial(Object *obj, Error **errp)
++{
++    return g_strdup(VMAPPLE_MACHINE(obj)->serial);
++}
++
++static void vmapple_set_serial(Object *obj, const char *value, Error **errp)
++{
++    VMAppleMachineState *vms = VMAPPLE_MACHINE(obj);
++    g_free(vms->serial);
++    vms->serial = g_strdup(value);
++}
++
++static char *vmapple_get_model(Object *obj, Error **errp)
++{
++    return g_strdup(VMAPPLE_MACHINE(obj)->model);
++}
++
++static void vmapple_set_model(Object *obj, const char *value, Error **errp)
++{
++    VMAppleMachineState *vms = VMAPPLE_MACHINE(obj);
++    g_free(vms->model);
++    vms->model = g_strdup(value);
++}
++
++static char *vmapple_get_soc_name(Object *obj, Error **errp)
++{
++    return g_strdup(VMAPPLE_MACHINE(obj)->soc_name);
++}
++
++static void vmapple_set_soc_name(Object *obj, const char *value, Error **errp)
++{
++    VMAppleMachineState *vms = VMAPPLE_MACHINE(obj);
++    g_free(vms->soc_name);
++    vms->soc_name = g_strdup(value);
++}
++
+ static void vmapple_machine_class_init(ObjectClass *oc, const void *data)
+ {
+     MachineClass *mc = MACHINE_CLASS(oc);
+@@ -590,6 +638,19 @@ static void vmapple_machine_class_init(ObjectClass *oc, const void *data)
+ 
+     compat_props_add(mc->compat_props, vmapple_compat_defaults,
+                      G_N_ELEMENTS(vmapple_compat_defaults));
++
++    object_class_property_add_str(oc, "serial",
++                                  vmapple_get_serial, vmapple_set_serial);
++    object_class_property_set_description(oc, "serial",
++                                          "Guest hardware serial number");
++    object_class_property_add_str(oc, "model",
++                                  vmapple_get_model, vmapple_set_model);
++    object_class_property_set_description(oc, "model",
++                                          "Guest hardware model identifier");
++    object_class_property_add_str(oc, "soc-name",
++                                  vmapple_get_soc_name, vmapple_set_soc_name);
++    object_class_property_set_description(oc, "soc-name",
++                                          "Guest SoC marketing name");
+ }
+ 
+ static void vmapple_instance_init(Object *obj)
+diff --git a/target/arm/hvf/hvf.c b/target/arm/hvf/hvf.c
+index 4334ff8..ce98e15 100644
+--- a/target/arm/hvf/hvf.c
++++ b/target/arm/hvf/hvf.c
+@@ -1569,6 +1569,87 @@ static int hvf_psci_get_target_el(void)
+  * Returns 0 on success
+  *         -1 when the PSCI call is unknown,
+  */
++static bool hvf_handle_apple_pac_hvc(CPUState *cpu)
++{
++    ARMCPU *arm_cpu = ARM_CPU(cpu);
++    CPUARMState *env = &arm_cpu->env;
++    uint64_t fn = env->xregs[0];
++
++    if ((fn & 0xff000000ULL) != 0xc1000000ULL) {
++        return false;
++    }
++
++    static const uint64_t def_a = 0x1122334455667788ULL;
++    static const uint64_t def_b = 0x8877665544332211ULL;
++    static const uint64_t def_g = 0x55aa55aa55aa55aaULL;
++    static const uint64_t def_div = 0x0000000000000001ULL;
++
++    hv_vcpu_t vcpu = cpu->accel->fd;
++    switch (fn) {
++    case 0xc1000000ULL: /* APPLE_PAC_SET_INITIAL_STATE */
++        hv_vcpu_set_sys_reg(vcpu, HV_SYS_REG_APIAKEYLO_EL1, def_a);
++        hv_vcpu_set_sys_reg(vcpu, HV_SYS_REG_APIAKEYHI_EL1, def_a ^ 0xa5a5a5a5a5a5a5a5ULL);
++        hv_vcpu_set_sys_reg(vcpu, HV_SYS_REG_APDAKEYLO_EL1, def_a ^ 0x1ULL);
++        hv_vcpu_set_sys_reg(vcpu, HV_SYS_REG_APDAKEYHI_EL1, def_a ^ 0x5a5a5a5a5a5a5a5aULL);
++        hv_vcpu_set_sys_reg(vcpu, HV_SYS_REG_APIBKEYLO_EL1, def_b);
++        hv_vcpu_set_sys_reg(vcpu, HV_SYS_REG_APIBKEYHI_EL1, def_b ^ 0xa5a5a5a5a5a5a5a5ULL);
++        hv_vcpu_set_sys_reg(vcpu, HV_SYS_REG_APDBKEYLO_EL1, def_b ^ 0x1ULL);
++        hv_vcpu_set_sys_reg(vcpu, HV_SYS_REG_APDBKEYHI_EL1, def_b ^ 0x5a5a5a5a5a5a5a5aULL);
++        hv_vcpu_set_sys_reg(vcpu, HV_SYS_REG_APGAKEYLO_EL1, def_g);
++        hv_vcpu_set_sys_reg(vcpu, HV_SYS_REG_APGAKEYHI_EL1, def_g ^ 0x3c3c3c3c3c3c3c3cULL);
++        env->xregs[0] = 0;
++        return true;
++    case 0xc1000001ULL: /* APPLE_PAC_GET_DEFAULT_KEYS */
++        env->xregs[0] = 0;
++        env->xregs[1] = def_a;
++        env->xregs[2] = def_b;
++        env->xregs[3] = def_g;
++        env->xregs[4] = def_div;
++        return true;
++    case 0xc1000002ULL: /* APPLE_PAC_SET_A_KEYS */ {
++        uint64_t k = env->xregs[1];
++        hv_vcpu_set_sys_reg(vcpu, HV_SYS_REG_APIAKEYLO_EL1, k);
++        hv_vcpu_set_sys_reg(vcpu, HV_SYS_REG_APIAKEYHI_EL1, k ^ 0xa5a5a5a5a5a5a5a5ULL);
++        hv_vcpu_set_sys_reg(vcpu, HV_SYS_REG_APDAKEYLO_EL1, k ^ 0x1ULL);
++        hv_vcpu_set_sys_reg(vcpu, HV_SYS_REG_APDAKEYHI_EL1, k ^ 0x5a5a5a5a5a5a5a5aULL);
++        env->xregs[0] = 0;
++        return true;
++    }
++    case 0xc1000003ULL: /* APPLE_PAC_SET_B_KEYS */ {
++        uint64_t k = env->xregs[1];
++        hv_vcpu_set_sys_reg(vcpu, HV_SYS_REG_APIBKEYLO_EL1, k);
++        hv_vcpu_set_sys_reg(vcpu, HV_SYS_REG_APIBKEYHI_EL1, k ^ 0xa5a5a5a5a5a5a5a5ULL);
++        hv_vcpu_set_sys_reg(vcpu, HV_SYS_REG_APDBKEYLO_EL1, k ^ 0x1ULL);
++        hv_vcpu_set_sys_reg(vcpu, HV_SYS_REG_APDBKEYHI_EL1, k ^ 0x5a5a5a5a5a5a5a5aULL);
++        env->xregs[0] = 0;
++        return true;
++    }
++    case 0xc1000004ULL: /* APPLE_PAC_SET_EL0_DIVERSIFIER */ {
++        uint64_t d = env->xregs[1];
++        hv_vcpu_set_sys_reg(vcpu, HV_SYS_REG_APGAKEYLO_EL1, def_g ^ d);
++        hv_vcpu_set_sys_reg(vcpu, HV_SYS_REG_APGAKEYHI_EL1, (def_g ^ 0x3c3c3c3c3c3c3c3cULL) ^ d);
++        env->xregs[0] = 0;
++        return true;
++    }
++    case 0xc1000005ULL: /* APPLE_PAC_SET_EL0_DIVERSIFIER_AND_B_KEYS */ {
++        uint64_t d = env->xregs[1];
++        uint64_t k = env->xregs[2];
++        hv_vcpu_set_sys_reg(vcpu, HV_SYS_REG_APGAKEYLO_EL1, def_g ^ d);
++        hv_vcpu_set_sys_reg(vcpu, HV_SYS_REG_APIBKEYLO_EL1, k);
++        hv_vcpu_set_sys_reg(vcpu, HV_SYS_REG_APIBKEYHI_EL1, k ^ 0xa5a5a5a5a5a5a5a5ULL);
++        hv_vcpu_set_sys_reg(vcpu, HV_SYS_REG_APDBKEYLO_EL1, k ^ 0x1ULL);
++        hv_vcpu_set_sys_reg(vcpu, HV_SYS_REG_APDBKEYHI_EL1, k ^ 0x5a5a5a5a5a5a5a5aULL);
++        env->xregs[0] = 0;
++        return true;
++    }
++    default:
++        qemu_log_mask(LOG_UNIMP, "hvf: apple pac hvc 0x%" PRIx64 " x1=0x%" PRIx64 "\n",
++                      fn, env->xregs[1]);
++        env->xregs[0] = 0;
++        return true;
++    }
++}
++
+ static bool hvf_handle_psci_call(CPUState *cpu, int *excp_ret)
+ {
+     ARMCPU *arm_cpu = ARM_CPU(cpu);
+@@ -2512,7 +2593,8 @@ static int hvf_handle_exception(CPUState *cpu, hv_vcpu_exit_exception_t *excp)
+         cpu_synchronize_state(cpu);
+         if (arm_cpu->psci_conduit == QEMU_PSCI_CONDUIT_HVC) {
+             /* Do NOT advance $pc for HVC */
+-            if (!hvf_handle_psci_call(cpu, &ret)) {
++            if (!hvf_handle_apple_pac_hvc(cpu) &&
++                !hvf_handle_psci_call(cpu, &ret)) {
+                 trace_hvf_unknown_hvc(env->pc, env->xregs[0]);
+                 /* SMCCC 1.3 section 5.2 says every unknown SMCCC call returns -1 */
+                 env->xregs[0] = -1;

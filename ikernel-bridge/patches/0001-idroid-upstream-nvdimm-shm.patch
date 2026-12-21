@@ -1,0 +1,472 @@
+diff --git a/kernel/bsd_sysctl.cpp b/kernel/bsd_sysctl.cpp
+index 011d54f..df1167a 100644
+--- a/kernel/bsd_sysctl.cpp
++++ b/kernel/bsd_sysctl.cpp
+@@ -149,7 +149,7 @@ const Entry kEntries[] = {
+     {"kern.bootobjectspath", {0}, [] { return str(""); }},
+     {"kern.memorystatus_level", {0}, [] { return i32(proc::memorystatus_level()); }},
+     {"hw.machine", {6, 1}, [] { return str(loader::is_macos() ? "arm64" : identity::get().machine); }},
+-    {"hw.model", {6, 2}, [] { return str(loader::is_macos() ? "MacBookAir10,1" : identity::get().board); }},
++    {"hw.model", {6, 2}, [] { return str(loader::is_macos() ? identity::get().machine : identity::get().board); }},
+     {"hw.ncpu", {6, 3}, [] { return i32(ncpu()); }},
+     {"hw.byteorder", {6, 4}, [] { return i32(1234); }},
+     {"hw.physmem", {6, 5}, [] { return i32(memsize() > 0x7fffffff ? 0x7fffffff : memsize()); }},
+@@ -173,8 +173,8 @@ const Entry kEntries[] = {
+     {"hw.l2cachesize", {0}, [] { return i64(4194304); }},
+     {"hw.tbfrequency", {0}, [] { return i64(commpage::kFrequency); }},
+     {"hw.pagesize32", {0}, [] { return i64(16384); }},
+-    {"hw.targettype", {0}, [] { return str(loader::is_macos() ? "J313" : identity::get().target_type); }},
+-    {"hw.product", {0}, [] { return str(loader::is_macos() ? "MacBookAir10,1" : identity::get().machine); }},
++    {"hw.targettype", {0}, [] { return str(identity::get().target_type); }},
++    {"hw.product", {0}, [] { return str(identity::get().machine); }},
+     {"hw.nperflevels", {0}, [] { return i32(cpu_topo::info().heterogeneous ? 2 : 1); }},
+     {"hw.perflevel0.name", {0}, [] { return str("Performance"); }},
+     {"hw.perflevel0.physicalcpu", {0}, [] { return i32(cpu_topo::info().p_cpus); }},
+@@ -250,7 +250,10 @@ const Entry kEntries[] = {
+     {"vm.vm_page_free_target", {0}, [] { return i32(4000); }},
+     {"vm.shared_region_pager_reclaimed", {0}, [] { return i32(0); }},
+     {"vm.malloc_ranges", {0}, [] { return str("0x400000000:0x500000000 0x780000000:0xfc0000000"); }},
+-    {"machdep.cpu.brand_string", {0}, [] { return str(loader::is_macos() ? "Apple M1" : "Apple Silicon"); }},
++    {"machdep.cpu.brand_string", {0}, [] {
++      if (!loader::is_macos()) return str("Apple Silicon");
++      return str(strcmp(identity::get().machine, "Mac17,11") == 0 ? "Apple M5 Max" : "Apple M1");
++    }},
+     {"machdep.wake_abstime", {0}, [] { return i64(0); }},
+     {"machdep.wake_conttime", {0}, [] { return i64(0); }},
+     {"security.mac.amfi.developer_mode_status", {0}, [] { return i32(1); }},
+diff --git a/kernel/gpu.cpp b/kernel/gpu.cpp
+index c6790a9..9f932ce 100644
+--- a/kernel/gpu.cpp
++++ b/kernel/gpu.cpp
+@@ -12,6 +12,9 @@
+ #include <sys/socket.h>
+ #include <sys/stat.h>
+ #include <sys/un.h>
++#include <netinet/in.h>
++#include <netinet/tcp.h>
++#include <arpa/inet.h>
+ #include <sys/syscall.h>
+ #include <unistd.h>
+ 
+@@ -20,6 +23,7 @@
+ #include <initializer_list>
+ #include <map>
+ #include <mutex>
++#include <unordered_map>
+ #include <new>
+ #include <string_view>
+ 
+@@ -321,7 +325,48 @@ void note_call(uint32_t selector, int32_t result, uint64_t now_us, uint64_t us)
+        report.submits_us / 1e3, getpid(), report.longest_selector, (unsigned long long)report.failed);
+ }
+ 
++bool is_tcp_host() {
++  return g_host.size() > 4 && g_host.compare(0, 4, "tcp:") == 0;
++}
++
++uint64_t read_nd_resource(const char* path) {
++  FILE* f = fopen(path, "r");
++  if (!f) return 0;
++  unsigned long long v = 0;
++  const bool ok = fscanf(f, "%llx", &v) == 1;
++  fclose(f);
++  return ok ? static_cast<uint64_t>(v) : 0;
++}
++
++uint64_t region_phys_base() {
++  return 0;
++}
++
++int make_host_socket() {
++  if (is_tcp_host()) {
++    int fd = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
++    if (fd >= 0) {
++      int nodelay = 1;
++      setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &nodelay, sizeof nodelay);
++    }
++    return fd;
++  }
++  return socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
++}
++
+ bool connect_host(int fd) {
++  if (is_tcp_host()) {
++    const std::string spec = g_host.substr(4);
++    const size_t colon = spec.rfind(':');
++    if (colon == std::string::npos) return false;
++    const std::string ip = spec.substr(0, colon);
++    const int port = atoi(spec.c_str() + colon + 1);
++    sockaddr_in addr{};
++    addr.sin_family = AF_INET;
++    addr.sin_port = htons(static_cast<uint16_t>(port));
++    if (inet_pton(AF_INET, ip.c_str(), &addr.sin_addr) != 1) return false;
++    return connect(fd, reinterpret_cast<sockaddr*>(&addr), sizeof addr) == 0;
++  }
+   sockaddr_un addr{};
+   addr.sun_family = AF_UNIX;
+   const size_t len = g_host.size();
+@@ -331,19 +376,173 @@ bool connect_host(int fd) {
+                  static_cast<socklen_t>(offsetof(sockaddr_un, sun_path) + len)) == 0;
+ }
+ 
++constexpr uint32_t kShmRpcUpgradeMagic = 0x53484D31u;  // "SHM1"
++constexpr uint32_t kShmRpcSlots = 64;
++struct ShmRpcSlot {
++  std::atomic<uint32_t> state;  // 0=FREE, 1=IDLE, 2=REQ_READY, 3=REP_READY, 4=CLOSED
++  uint32_t req_len;
++  uint32_t rep_len;
++  uint32_t pad;
++  uint8_t req_buf[128 * 1024 - 16];
++  uint8_t rep_buf[128 * 1024];
++};
++static_assert(sizeof(ShmRpcSlot) == 256 * 1024);
++
++ShmRpcSlot* g_shm_rpc_slots = nullptr;
++std::mutex g_shm_fd_lock;
++std::unordered_map<int, int> g_shm_fd_slot;
++
++ShmRpcSlot* shm_rpc_slots() {
++  static std::once_flag once;
++  std::call_once(once, []() {
++    const char* env = getenv("IDROID_GPULINK_SHM");
++    if (!env || !*env || env[0] == '0') return;
++    int fd = ::open("/dev/mactouch_surface", O_RDWR | O_CLOEXEC);
++    if (fd < 0) return;
++    void* p = mmap(nullptr, kShmRpcSlots * sizeof(ShmRpcSlot), PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
++    ::close(fd);
++    if (p != MAP_FAILED) {
++      g_shm_rpc_slots = static_cast<ShmRpcSlot*>(p);
++    }
++  });
++  return g_shm_rpc_slots;
++}
++
++int get_fd_shm_slot(int fd) {
++  std::lock_guard<std::mutex> hold(g_shm_fd_lock);
++  auto it = g_shm_fd_slot.find(fd);
++  return it == g_shm_fd_slot.end() ? -1 : it->second;
++}
++
++void set_fd_shm_slot(int fd, int slot) {
++  std::lock_guard<std::mutex> hold(g_shm_fd_lock);
++  if (slot < 0) g_shm_fd_slot.erase(fd);
++  else g_shm_fd_slot[fd] = slot;
++}
++
++static bool tcp_send_exact(int fd, const void* src, size_t len);
++static bool tcp_recv_exact(int fd, void* dst, size_t len);
++
+ int dial() {
+-  int fd = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
++  int fd = make_host_socket();
+   if (fd >= 0 && !connect_host(fd)) {
+     ::close(fd);
+     return -1;
+   }
++  if (fd >= 0 && is_tcp_host()) {
++    set_fd_shm_slot(fd, -1);
++    if (shm_rpc_slots() != nullptr) {
++      uint32_t magic = kShmRpcUpgradeMagic;
++      int32_t assigned = -1;
++      if (tcp_send_exact(fd, &magic, sizeof magic) && tcp_recv_exact(fd, &assigned, sizeof assigned) &&
++          assigned >= 0 && assigned < static_cast<int32_t>(kShmRpcSlots)) {
++        set_fd_shm_slot(fd, assigned);
++      }
++    }
++  }
+   return fd;
+ }
+ 
++static bool tcp_send_exact(int fd, const void* src, size_t len) {
++  auto* p = static_cast<const uint8_t*>(src);
++  while (len > 0) {
++    ssize_t n;
++    do n = send(fd, p, len, MSG_NOSIGNAL);
++    while (n < 0 && errno == EINTR && !thread_ending());
++    if (n <= 0) return false;
++    p += n;
++    len -= static_cast<size_t>(n);
++  }
++  return true;
++}
++
++static bool tcp_recv_exact(int fd, void* dst, size_t len) {
++  auto* p = static_cast<uint8_t*>(dst);
++  while (len > 0) {
++    ssize_t n;
++    do n = recv(fd, p, len, 0);
++    while (n < 0 && errno == EINTR && !thread_ending());
++    if (n <= 0) return false;
++    p += n;
++    len -= static_cast<size_t>(n);
++  }
++  return true;
++}
++
+ // One request and its reply. The reply's bytes past its header land in `bytes`, a file it
+ // carries in *passed.
+ bool exchange(int fd, const gpulink::Request& rq, const void* struct_in, gpulink::Reply& rp,
+               std::vector<uint8_t>& bytes, int* passed = nullptr) {
++  if (is_tcp_host()) {
++    const int shm_idx = get_fd_shm_slot(fd);
++    if (shm_idx >= 0 && g_shm_rpc_slots != nullptr) {
++      ShmRpcSlot* slot = &g_shm_rpc_slots[shm_idx];
++      const uint32_t total = static_cast<uint32_t>(sizeof rq + rq.struct_in_size);
++      if (total > sizeof(slot->req_buf)) return false;
++      memcpy(slot->req_buf, &rq, sizeof rq);
++      if (rq.struct_in_size) memcpy(slot->req_buf + sizeof rq, struct_in, rq.struct_in_size);
++      slot->req_len = total;
++      slot->state.store(2, std::memory_order_release);
++      uint32_t spins = 0;
++      for (;;) {
++        uint32_t st = slot->state.load(std::memory_order_acquire);
++        if (st == 3) break;
++        if (st == 4 || st == 0) return false;
++        if (spins < 1500) {
++          ++spins;
++          sched_yield();
++        } else {
++          usleep(50);
++        }
++      }
++      const uint32_t reply_len = slot->rep_len;
++      if (reply_len < sizeof rp || reply_len > sizeof rp + gpulink::kStructMax || reply_len > sizeof(slot->rep_buf)) {
++        slot->state.store(1, std::memory_order_release);
++        return false;
++      }
++      memcpy(&rp, slot->rep_buf, sizeof rp);
++      const size_t extra = reply_len - sizeof rp;
++      if (extra != rp.struct_out_size || rp.scalars_out > gpulink::kScalars) {
++        slot->state.store(1, std::memory_order_release);
++        return false;
++      }
++      bytes.resize(extra);
++      if (extra) memcpy(bytes.data(), slot->rep_buf + sizeof rp, extra);
++      slot->state.store(1, std::memory_order_release);
++      if (passed) {
++        if (rq.op == gpulink::kOpen) {
++          *passed = ::open("/dev/mactouch_region", O_RDWR | O_CLOEXEC);
++        } else if (rq.op == gpulink::kSurfaceRam) {
++          *passed = ::open("/dev/mactouch_surface", O_RDWR | O_CLOEXEC);
++        } else {
++          *passed = -1;
++        }
++      }
++      return true;
++    }
++    const uint32_t total = static_cast<uint32_t>(sizeof rq + rq.struct_in_size);
++    if (!tcp_send_exact(fd, &total, sizeof total)) return false;
++    if (!tcp_send_exact(fd, &rq, sizeof rq)) return false;
++    if (rq.struct_in_size && !tcp_send_exact(fd, struct_in, rq.struct_in_size)) return false;
++    uint32_t reply_len = 0;
++    if (!tcp_recv_exact(fd, &reply_len, sizeof reply_len)) return false;
++    if (reply_len < sizeof rp || reply_len > sizeof rp + gpulink::kStructMax) return false;
++    if (!tcp_recv_exact(fd, &rp, sizeof rp)) return false;
++    const size_t extra = reply_len - sizeof rp;
++    if (extra != rp.struct_out_size || rp.scalars_out > gpulink::kScalars) return false;
++    bytes.resize(extra);
++    if (extra && !tcp_recv_exact(fd, bytes.data(), extra)) return false;
++    if (passed) {
++      if (rq.op == gpulink::kOpen) {
++        *passed = ::open("/dev/mactouch_region", O_RDWR | O_CLOEXEC);
++      } else if (rq.op == gpulink::kSurfaceRam) {
++        *passed = ::open("/dev/mactouch_surface", O_RDWR | O_CLOEXEC);
++      } else {
++        *passed = -1;
++      }
++    }
++    return true;
++  }
+   iovec out[2] = {{const_cast<gpulink::Request*>(&rq), sizeof rq},
+                   {const_cast<void*>(struct_in), rq.struct_in_size}};
+   msghdr msg{};
+@@ -564,7 +763,7 @@ int take_plain() {
+       return fd;
+     }
+     // fork 必须看到所有已创建的连接，包括正在连接或等回复的。收发期间不持锁。
+-    fd = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
++    fd = make_host_socket();
+     if (fd < 0) return -1;
+     // A low fd can serve this call but cannot be cached across spawn's CLOEXEC_DEFAULT.
+     fd = prefer_private(fd);
+@@ -684,7 +883,8 @@ int32_t host_method(uint32_t selector, std::span<const uint64_t> in, const std::
+     if (!g_window || rp.map_offset > g_record.region_size ||
+         rp.map_size > g_record.region_size - rp.map_offset ||
+         mmap(reinterpret_cast<void*>(g_window + rp.map_offset), rp.map_size, PROT_READ | PROT_WRITE,
+-             MAP_SHARED | MAP_FIXED, g_region_fd, static_cast<off_t>(rp.map_offset)) == MAP_FAILED) {
++             MAP_SHARED | MAP_FIXED, g_region_fd,
++             static_cast<off_t>(rp.map_offset + region_phys_base())) == MAP_FAILED) {
+       logf("ikernel: no mapping of the GPU region's block at %#llx (%llu bytes, errno %d)",
+            (unsigned long long)rp.map_offset, (unsigned long long)rp.map_size, errno);
+       return kIOReturnNoMemory;
+@@ -762,7 +962,9 @@ bool pci_ids(uint32_t* vendor_id, uint32_t* device_id) {
+ }
+ bool is_host_pidfd(int fd) { return fd >= 0 && fd == g_host_pidfd; }
+ bool has_host() {
+-  if (!g_present || g_host.empty() || g_host_pid <= 0) return false;
++  if (!g_present || g_host.empty()) return false;
++  if (is_tcp_host()) return true;
++  if (g_host_pid <= 0) return false;
+   if (g_host_pidfd < 0) return kill(g_host_pid, 0) == 0 || errno == EPERM;
+   pollfd peer{g_host_pidfd, POLLIN, 0};
+   int n;
+@@ -773,6 +975,9 @@ bool has_host() {
+ }
+ 
+ uint32_t surface_row_alignment() { return g_surface_rows; }
++uint64_t surface_ram_phys_base() {
++  return 0;
++}
+ 
+ void write_corevideo_alignment() {
+   const char* root = path::root();
+@@ -898,6 +1103,8 @@ void reset_after_fork() {
+   new (&g_lock) std::mutex();
+   new (&g_connect_lock) std::mutex();
+   new (&g_plain_lock) std::mutex();
++  new (&g_shm_fd_lock) std::mutex();
++  new (&g_shm_fd_slot) std::unordered_map<int, int>();
+   close_plain();  // also called on execve without a fork
+   new (&g_ram_lock) std::mutex();
+   // Exec can also reach here without before_fork. Drop low slots before
+diff --git a/kernel/gpu.h b/kernel/gpu.h
+index be09566..f609895 100644
+--- a/kernel/gpu.h
++++ b/kernel/gpu.h
+@@ -151,6 +151,7 @@ bool surface_gone(uint32_t id);
+ // past 64 and at most a page, else IOSurface's own 64. It is 64 without a device. Set before the
+ // first fork, and so the same in every process.
+ uint32_t surface_row_alignment();
++uint64_t surface_ram_phys_base();
+ // Has CoreVideo lay out its buffers' rows at surface_row_alignment() too: writes the guest's
+ // preference com.apple.corevideo corevideo_minimum_alignment (in /Library/Preferences, every
+ // user's) under the root. CoreVideo aligns the bytes per row of the buffers it makes to the least
+diff --git a/kernel/hostlink.cpp b/kernel/hostlink.cpp
+index 58fe734..f21165f 100644
+--- a/kernel/hostlink.cpp
++++ b/kernel/hostlink.cpp
+@@ -12,6 +12,7 @@
+ #include <signal.h>
+ #include <sys/eventfd.h>
+ #include <sys/file.h>
++#include <sys/mman.h>
+ #include <sys/resource.h>
+ #include <sys/socket.h>
+ #include <sys/stat.h>
+@@ -69,6 +70,7 @@ bool peer_is_self(int fd) {
+ int listen_unix(const char* path, const char* name, int backlog = 1);
+ 
+ constexpr uint32_t kFrameMagic = 0x42464449;  // 'IDFB'
++constexpr uint32_t kShmFrameMagic = 0x48534449;  // 'IDSH': zero-copy NVDIMM scanout slot (0 or 1) at +192 MiB in /dev/mactouch_surface
+ constexpr uint32_t kPowerMagic = 0x57504449;  // 'IDPW'
+ constexpr uint32_t kCursorImageMagic = 0x42434449;  // 'IDCB'
+ constexpr uint32_t kCursorPosMagic = 0x50434449;  // 'IDCP'
+@@ -178,6 +180,21 @@ struct PanelClient {
+ std::atomic<InputSink> g_sink{nullptr};
+ std::atomic<bool> g_started{false};
+ 
++uint8_t* shm_scanout_base() {
++  static uint8_t* base = []() -> uint8_t* {
++    const char* env = getenv("IDROID_SHM_SCANOUT");
++    if (!env || !*env || env[0] == '0') return nullptr;
++    int fd = ::open("/dev/mactouch_surface", O_RDWR | O_CLOEXEC);
++    if (fd < 0) return nullptr;
++    void* p = mmap(nullptr, 64u << 20, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 192u << 20);
++    ::close(fd);
++    if (p == MAP_FAILED) return nullptr;
++    logf("ikernel: zero-copy NVDIMM scanout active (/dev/mactouch_surface @192MiB, 2x32MiB)");
++    return static_cast<uint8_t*>(p);
++  }();
++  return base;
++}
++
+ bool write_all(int fd, const void* p, size_t n) {
+   const uint8_t* b = static_cast<const uint8_t*>(p);
+   while (n) {
+@@ -609,6 +626,37 @@ void* serve_client(void* arg) {
+       continue;
+     }
+     pacer.note_scan(now_us(), scan_cap_fps);
++    uint8_t* shm = shm_scanout_base();
++    if (shm) {
++      Picture p{};
++      auto lock = g_scanout_lock.load();
++      auto unlock = g_scanout_unlock.load();
++      if (lock && unlock && lock(&p)) {
++        const size_t row_bytes = static_cast<size_t>(p.width) * 4;
++        const size_t total_bytes = row_bytes * p.height;
++        if (!p.rgba16f && p.width > 0 && p.height > 0 && total_bytes <= (32u << 20)) {
++          static uint32_t shm_slot = 0;
++          const uint32_t slot = (shm_slot++) & 1u;
++          uint8_t* dst = shm + static_cast<size_t>(slot) * (32u << 20);
++          if (p.bytes_per_row == row_bytes) {
++            memcpy(dst, p.pixels, total_bytes);
++          } else {
++            for (uint32_t y = 0; y < p.height; ++y) {
++              memcpy(dst + y * row_bytes, p.pixels + y * p.bytes_per_row, row_bytes);
++            }
++          }
++          unlock();
++          __sync_synchronize();
++          hdr[0] = kShmFrameMagic;
++          hdr[1] = p.width;
++          hdr[2] = p.height;
++          hdr[3] = slot;
++          if (!write_all(fd, hdr, sizeof hdr)) break;
++          continue;
++        }
++        unlock();
++      }
++    }
+     uint32_t w = 0, h = 0;
+     uint64_t hash = scan(&out, &w, &h);
+     if (!hash || hash == sent_hash) continue;  // nothing to show, or the same picture again
+diff --git a/kernel/iokit.cpp b/kernel/iokit.cpp
+index e7631a0..6bef23b 100644
+--- a/kernel/iokit.cpp
++++ b/kernel/iokit.cpp
+@@ -1155,8 +1155,8 @@ void sync_display_timing() {
+       set_prop(n.props, "IOFBTransform", make_num(w > h ? 0 : 3, 32));
+       if (Value* da = find_mut(n.props, "DisplayAttributes")) {
+         if (Value* pa = find_mut(*da, "ProductAttributes")) {
+-          uint32_t w_cm = std::max(1u, static_cast<uint32_t>((uint64_t)w * 254 / (ppi * 100)));
+-          uint32_t h_cm = std::max(1u, static_cast<uint32_t>((uint64_t)h * 254 / (ppi * 100)));
++          uint32_t w_cm = identity::mac() ? 30u : std::max(1u, static_cast<uint32_t>((uint64_t)w * 254 / (ppi * 100)));
++          uint32_t h_cm = identity::mac() ? 20u : std::max(1u, static_cast<uint32_t>((uint64_t)h * 254 / (ppi * 100)));
+           set_prop(*pa, "MaxHorizontalImageSize", make_num(w_cm, 32));
+           set_prop(*pa, "MaxVerticalImageSize", make_num(h_cm, 32));
+         }
+@@ -5865,6 +5865,10 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
+           const uint32_t ppi = kPanelPpi ? kPanelPpi : 227;
+           float area_in[2] = {static_cast<float>(kPanelHeight) / ppi,
+                               static_cast<float>(kPanelWidth) / ppi};
++          if (identity::mac()) {
++            area_in[0] = 7.73f;
++            area_in[1] = 11.9f;
++          }
+           memcpy(obytes.data(), area_in, 8);
+         } else if (selector == 12 && !scalars.empty()) {  // RequestPowerChange(on)
+           const bool on = scalars[0] != 0;
+diff --git a/kernel/iosurface.cpp b/kernel/iosurface.cpp
+index 635a48f..296fc99 100644
+--- a/kernel/iosurface.cpp
++++ b/kernel/iosurface.cpp
+@@ -675,7 +675,7 @@ bool attach(uint32_t id, uint64_t alloc_size, bool create, Local* out, bool in_r
+   }
+   uint64_t addr = vm::allocate(len, vm::kHeapRangeLo, vm::kPage, /*heap=*/true);
+   void* r = addr ? mmap(reinterpret_cast<void*>(addr), len, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, fd,
+-                        static_cast<off_t>(in_ram ? ram_at : 0))
++                        static_cast<off_t>(in_ram ? (ram_at + gpu::surface_ram_phys_base()) : 0))
+                  : MAP_FAILED;
+   if (!in_ram) close(fd);  // (the surface RAM's file is the process's, kept)
+   if (r == MAP_FAILED) {
+@@ -841,7 +841,8 @@ void* map_state_page(uint32_t id, bool in_ram, uint64_t ram_at) {
+       return nullptr;
+     }
+   }
+-  void* p = mmap(nullptr, kStatePage, PROT_READ | PROT_WRITE, MAP_SHARED, fd, static_cast<off_t>(off));
++  void* p = mmap(nullptr, kStatePage, PROT_READ | PROT_WRITE, MAP_SHARED, fd,
++                 static_cast<off_t>(in_ram ? (off + gpu::surface_ram_phys_base()) : off));
+   if (!in_ram) close(fd);
+   return p == MAP_FAILED ? nullptr : p;
+ }

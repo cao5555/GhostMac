@@ -1,0 +1,45 @@
+diff --git a/crates/reims-vgpu-graphics/src/region/unix.rs b/crates/reims-vgpu-graphics/src/region/unix.rs
+index ff0397d..3bf4663 100644
+--- a/crates/reims-vgpu-graphics/src/region/unix.rs
++++ b/crates/reims-vgpu-graphics/src/region/unix.rs
+@@ -8,6 +8,40 @@ pub(super) const COMMITTED_AS_MADE: bool = true;
+ /// `None` where the host refuses the mapping. All of it is usable at once, `committed` or not.
+ pub(super) fn map(len: usize, committed: usize) -> Option<*mut u8> {
+     let _ = committed;
++    if let Ok(path) = std::env::var("MACTOUCH_GPU_REGION_SHM") {
++        if !path.is_empty() {
++            if let Ok(cpath) = std::ffi::CString::new(path) {
++                let fd = unsafe {
++                    libc::open(
++                        cpath.as_ptr(),
++                        libc::O_RDWR | libc::O_CREAT | libc::O_CLOEXEC,
++                        0o600,
++                    )
++                };
++                if fd >= 0 {
++                    let ok = unsafe { libc::ftruncate(fd, len as libc::off_t) } == 0;
++                    let base = if ok {
++                        unsafe {
++                            libc::mmap(
++                                std::ptr::null_mut(),
++                                len,
++                                libc::PROT_READ | libc::PROT_WRITE,
++                                libc::MAP_SHARED,
++                                fd,
++                                0,
++                            )
++                        }
++                    } else {
++                        libc::MAP_FAILED
++                    };
++                    unsafe { libc::close(fd) };
++                    if base != libc::MAP_FAILED {
++                        return Some(base.cast());
++                    }
++                }
++            }
++        }
++    }
+     // SAFETY: a fresh anonymous mapping, at an address the kernel picks.
+     let base = unsafe {
+         libc::mmap(
