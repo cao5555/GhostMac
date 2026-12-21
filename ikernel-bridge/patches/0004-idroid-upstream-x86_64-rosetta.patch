@@ -952,7 +952,7 @@ index 5cc94c4..0a2d724 100644
        } while ((v & kTid) != 0 && ticks() - t0 < kLimit);
        continue;
 diff --git a/kernel/signals.cpp b/kernel/signals.cpp
-index 71e6cac..940ba78 100644
+index 71e6cac..a215e90 100644
 --- a/kernel/signals.cpp
 +++ b/kernel/signals.cpp
 @@ -2,7 +2,9 @@
@@ -965,7 +965,21 @@ index 71e6cac..940ba78 100644
  #include <climits>
  #include <cstdio>
  #include <cstdint>
-@@ -371,6 +373,7 @@ struct SigActHold {
+@@ -109,6 +111,13 @@ int create_host_thread(pthread_t* t, const pthread_attr_t* attr, void* (*main)(v
+   pthread_sigmask(SIG_BLOCK, &set, &old);
+   auto placement = home_cores::before_clone();
+   int r = pthread_create(t, attr, main, arg);
++#if defined(__x86_64__)
++  if (r == EINVAL && attr != nullptr) {
++    r = pthread_create(t, nullptr, main, arg);
++    if (r == 0) pthread_detach(*t);
++  }
++  if (r != 0) logf("ikernel: create_host_thread pthread_create failed: %d (%s)", r, strerror(r));
++#endif
+   pthread_sigmask(SIG_SETMASK, &old, nullptr);
+   return r;
+ }
+@@ -371,6 +380,7 @@ struct SigActHold {
    ~SigActHold() { g_sigact_lock.store(0, std::memory_order_release); }
  };
  
@@ -973,7 +987,7 @@ index 71e6cac..940ba78 100644
  fpsimd_context* find_fpsimd(mcontext_t& m) {
    auto* p = m.__reserved;
    auto* end = p + sizeof m.__reserved;
-@@ -383,6 +386,7 @@ fpsimd_context* find_fpsimd(mcontext_t& m) {
+@@ -383,6 +393,7 @@ fpsimd_context* find_fpsimd(mcontext_t& m) {
    }
    return nullptr;
  }
@@ -981,7 +995,7 @@ index 71e6cac..940ba78 100644
  
  void sync_host_sigmask(uint32_t dmask) {
    sigset_t add{}, del{};
-@@ -422,6 +426,10 @@ void apply_darwin_mask_to_sigset(uint32_t dmask, sigset_t* set) {
+@@ -422,6 +433,10 @@ void apply_darwin_mask_to_sigset(uint32_t dmask, sigset_t* set) {
  bool deliver_guest_signal_frame(ThreadHost* th, ucontext_t* uc, int dsig, const GuestSigAction& act,
                                  const siginfo_t* lsi, int32_t sender_pid, uint32_t saved_dmask,
                                  bool from_host_signal) {
@@ -992,7 +1006,7 @@ index 71e6cac..940ba78 100644
    if (act.handler <= 1 || !act.tramp || !vm::in_guest(act.tramp)) return false;
    auto& m = uc->uc_mcontext;
    uint64_t frame_sp = 0;
-@@ -509,6 +517,7 @@ bool deliver_guest_signal_frame(ThreadHost* th, ucontext_t* uc, int dsig, const
+@@ -509,6 +524,7 @@ bool deliver_guest_signal_frame(ThreadHost* th, ucontext_t* uc, int dsig, const
    m.pc = act.tramp;
    m.pstate &= ~0xf0000000ull;
    return true;
@@ -1000,7 +1014,7 @@ index 71e6cac..940ba78 100644
  }
  
  // A fault of guest code that the program catches (a JVM's implicit null checks, safepoint
-@@ -599,10 +608,16 @@ __attribute__((noinline)) void deliver_pending_guest_signal(ThreadHost* th, ucon
+@@ -599,10 +615,16 @@ __attribute__((noinline)) void deliver_pending_guest_signal(ThreadHost* th, ucon
      if (act.handler > 1 && act.tramp) {
        th->has_sigsuspend_restore = 0;
        if (can_restart && (act.flags & kDarwinSaRestart)) {
@@ -1017,7 +1031,7 @@ index 71e6cac..940ba78 100644
        }
        if (deliver_guest_signal_frame(th, uc, dsig, act, &si_copy, sender_pid, restore_mask, false)) return;
      }
-@@ -801,6 +816,12 @@ int thread_get_state_port(uint32_t port, uint32_t flavor, uint32_t* out, uint32_
+@@ -801,6 +823,12 @@ int thread_get_state_port(uint32_t port, uint32_t flavor, uint32_t* out, uint32_
      return 5;
    }
    auto& m = uc->uc_mcontext;
@@ -1030,7 +1044,7 @@ index 71e6cac..940ba78 100644
    if (flavor == 17) {  // ARM_NEON_STATE64: v0..v31, fpsr, fpcr, two zero pad words
      fpsimd_context* fp = find_fpsimd(m);
      if (!fp && uc == &th->fast_uc) {
-@@ -839,6 +860,7 @@ int thread_get_state_port(uint32_t port, uint32_t flavor, uint32_t* out, uint32_
+@@ -839,6 +867,7 @@ int thread_get_state_port(uint32_t port, uint32_t flavor, uint32_t* out, uint32_
    memcpy(out + head, st, sizeof st);
    *count = head + kWords;
    return 0;
@@ -1038,7 +1052,7 @@ index 71e6cac..940ba78 100644
  }
  
  namespace {
-@@ -1112,6 +1134,7 @@ ThreadHost* thread_prepare() {
+@@ -1112,6 +1141,7 @@ ThreadHost* thread_prepare() {
    }
    auto* th = reinterpret_cast<ThreadHost*>(base);
    memset(th, 0, offsetof(ThreadHost, fast_q));
@@ -1046,7 +1060,7 @@ index 71e6cac..940ba78 100644
    th->fast_uc.uc_mcontext.fault_address = 0;
    th->magic = ThreadHost::kMagic;
    uint64_t x18;
-@@ -1120,6 +1143,9 @@ ThreadHost* thread_prepare() {
+@@ -1120,6 +1150,9 @@ ThreadHost* thread_prepare() {
    uint64_t tpidr;
    asm volatile("mrs %0, tpidr_el0" : "=r"(tpidr));
    th->host_tpidr = tpidr;
@@ -1056,7 +1070,7 @@ index 71e6cac..940ba78 100644
    th->host_tid = static_cast<int32_t>(gettid());
    th->suspend_count = 0;
    th->terminating = 0;
-@@ -1159,9 +1185,17 @@ ThreadHost* thread_prepare() {
+@@ -1159,9 +1192,17 @@ ThreadHost* thread_prepare() {
    // A processor without PAuth has no keys (its PAC instructions trap: isa_compat.cpp); one
    // with them cannot run the cache with its keys on, which needs the key-control prctl
    // (Linux 5.13, or a backport such as Android 5.10 GKI) to turn off.
@@ -1074,7 +1088,7 @@ index 71e6cac..940ba78 100644
    return th;
  }
  
-@@ -1320,6 +1354,10 @@ bool is_branch(uint32_t i) {
+@@ -1320,6 +1361,10 @@ bool is_branch(uint32_t i) {
  }
  
  bool probe_hit(ucontext_t* uc) {
@@ -1085,7 +1099,7 @@ index 71e6cac..940ba78 100644
    auto& m = uc->uc_mcontext;
    // The configured addresses are immutable while guest threads run. Don't
    // turn an unrelated breakpoint into a retry if the probe happens to be busy.
-@@ -1412,6 +1450,7 @@ bool probe_hit(ucontext_t* uc) {
+@@ -1412,6 +1457,7 @@ bool probe_hit(ucontext_t* uc) {
      }
    }
    return false;
@@ -1093,7 +1107,7 @@ index 71e6cac..940ba78 100644
  }
  
  namespace {
-@@ -1539,6 +1578,13 @@ void identify_tweak_culprit(uint64_t pc, uint64_t lr, uint64_t fp) {
+@@ -1539,6 +1585,13 @@ void identify_tweak_culprit(uint64_t pc, uint64_t lr, uint64_t fp) {
  }  // namespace
  
  void crash_report(int sig, siginfo_t* si, ucontext_t* uc, const char* why) {
@@ -1107,7 +1121,7 @@ index 71e6cac..940ba78 100644
    auto& m = uc->uc_mcontext;
    if (sig == SIGTRAP || sig == SIGSEGV) kevent::dump_recent();
    logf("ikernel: guest %s (%s pid %d): signal %d code %d pc %#llx lr %#llx sp %#llx fault %#llx", why,
-@@ -1557,11 +1603,16 @@ void crash_report(int sig, siginfo_t* si, ucontext_t* uc, const char* why) {
+@@ -1557,11 +1610,16 @@ void crash_report(int sig, siginfo_t* si, ucontext_t* uc, const char* why) {
    log_guest_frames(m.regs[29]);
    identify_tweak_culprit(m.pc, m.regs[30], m.regs[29]);
    log_crash_messages();
@@ -1124,7 +1138,7 @@ index 71e6cac..940ba78 100644
    auto& m = uc->uc_mcontext;
    uint32_t insn;
    memcpy(&insn, reinterpret_cast<void*>(m.pc), 4);
-@@ -1584,11 +1635,15 @@ bool emulate_sysreg(ucontext_t* uc) {
+@@ -1584,11 +1642,15 @@ bool emulate_sysreg(ucontext_t* uc) {
    if (read && rt != 31) m.regs[rt] = value;
    m.pc += 4;
    return true;
@@ -1140,7 +1154,7 @@ index 71e6cac..940ba78 100644
    int saved = errno;
    int self = static_cast<int>(gettid());
    if (si->si_code == SI_USER) {
-@@ -1623,6 +1678,7 @@ void dump_guest_threads(siginfo_t* si, ucontext_t* uc) {
+@@ -1623,6 +1685,7 @@ void dump_guest_threads(siginfo_t* si, ucontext_t* uc) {
      log_guest_frames(m.regs[29]);
    }
    errno = saved;
@@ -1148,7 +1162,7 @@ index 71e6cac..940ba78 100644
  }
  
  }  // namespace
-@@ -1641,6 +1697,10 @@ extern "C" void idroid_fast_svc_dispatch(ThreadHost* th, ucontext_t* uc) {
+@@ -1641,6 +1704,10 @@ extern "C" void idroid_fast_svc_dispatch(ThreadHost* th, ucontext_t* uc) {
  }
  
  bool try_heal_zero_x18_tsd_fault(ucontext_t* uc, uint64_t faddr, uint64_t tsd) {
@@ -1159,7 +1173,7 @@ index 71e6cac..940ba78 100644
    if (!uc || !tsd || uc->uc_mcontext.regs[18] != 0 || faddr >= 0x1000) return false;
    const uint64_t pc = uc->uc_mcontext.pc;
    if ((pc & 3) || !vm::range_in_guest(pc, 4)) return false;
-@@ -1691,11 +1751,16 @@ bool try_heal_zero_x18_tsd_fault(ucontext_t* uc, uint64_t faddr, uint64_t tsd) {
+@@ -1691,11 +1758,16 @@ bool try_heal_zero_x18_tsd_fault(ucontext_t* uc, uint64_t faddr, uint64_t tsd) {
      if ((prev & 31) == cur_reg) break;
    }
    return false;
@@ -1176,7 +1190,7 @@ index 71e6cac..940ba78 100644
    if (sig == kDumpSignal) {
      dump_guest_threads(si, uc);
      return;
-@@ -1784,10 +1849,19 @@ extern "C" void idroid_signal_dispatch(int sig, siginfo_t* si, void* ctx) {
+@@ -1784,10 +1856,19 @@ extern "C" void idroid_signal_dispatch(int sig, siginfo_t* si, void* ctx) {
    if ((sig == SIGSEGV || sig == SIGBUS) &&
        pc >= reinterpret_cast<uint64_t>(idroid_guest_word_fault_lo) &&
        pc < reinterpret_cast<uint64_t>(idroid_guest_word_fault_hi)) {
@@ -1196,7 +1210,7 @@ index 71e6cac..940ba78 100644
      // A fault in the kernel itself: report and die with the default action.
      logf("ikernel: host fault signal %d pc %#llx lr %#llx addr %#llx (%s)", sig, (unsigned long long)pc,
           (unsigned long long)uc->uc_mcontext.regs[30],
-@@ -1816,6 +1890,7 @@ extern "C" void idroid_signal_dispatch(int sig, siginfo_t* si, void* ctx) {
+@@ -1816,6 +1897,7 @@ extern "C" void idroid_signal_dispatch(int sig, siginfo_t* si, void* ctx) {
        }
        kevent::dump_recent();
      }
@@ -1204,7 +1218,7 @@ index 71e6cac..940ba78 100644
      signal(sig, SIG_DFL);
      return;
    }
-@@ -1834,8 +1909,39 @@ extern "C" void idroid_signal_dispatch(int sig, siginfo_t* si, void* ctx) {
+@@ -1834,8 +1916,39 @@ extern "C" void idroid_signal_dispatch(int sig, siginfo_t* si, void* ctx) {
        return;
      }
      case SIGILL:
@@ -1244,7 +1258,7 @@ index 71e6cac..940ba78 100644
        if (deliver_guest_fault(sig, si, uc)) return;
        crash_report(sig, si, uc, "illegal instruction");
        break;
-@@ -1940,14 +2046,22 @@ void poke_add(uint64_t addr, uint32_t insn) {
+@@ -1940,14 +2053,22 @@ void poke_add(uint64_t addr, uint32_t insn) {
  // Do not copy a half-restored instruction or another thread's held flag into a child.
  void probes_before_fork() {
    if (!g_nprobes && !g_npokes) return;
@@ -1267,7 +1281,7 @@ index 71e6cac..940ba78 100644
    ReleaseProbe release;
    for (int k = 0; k < g_npokes; ++k)
      logf("ikernel: poke %#llx = %#x: %s", (unsigned long long)g_pokes[k].addr, g_pokes[k].insn,
-@@ -2158,6 +2272,11 @@ int guest_sigaltstack(ThreadHost* th, uint64_t nss_addr, uint64_t oss_addr) {
+@@ -2158,6 +2279,11 @@ int guest_sigaltstack(ThreadHost* th, uint64_t nss_addr, uint64_t oss_addr) {
  }
  
  bool guest_sigreturn(ThreadHost* th, ucontext_t* uc, uint64_t uctx_addr, int infostyle, int* err_out) {
@@ -1279,7 +1293,7 @@ index 71e6cac..940ba78 100644
    *err_out = 0;
    if (uctx_addr == 0) {
      uint32_t style = static_cast<uint32_t>(infostyle);
-@@ -2207,6 +2326,7 @@ bool guest_sigreturn(ThreadHost* th, ucontext_t* uc, uint64_t uctx_addr, int inf
+@@ -2207,6 +2333,7 @@ bool guest_sigreturn(ThreadHost* th, ucontext_t* uc, uint64_t uctx_addr, int inf
    }
    sync_host_sigmask(restored_mask);
    return true;
@@ -1287,7 +1301,7 @@ index 71e6cac..940ba78 100644
  }
  
  bool guest_signal_is_caught(int dsig) {
-@@ -2302,6 +2422,11 @@ void guest_signals_on_exec(ThreadHost* th) {
+@@ -2302,6 +2429,11 @@ void guest_signals_on_exec(ThreadHost* th) {
  }
  
  void install_seccomp() {
@@ -1299,7 +1313,7 @@ index 71e6cac..940ba78 100644
    // Trap every syscall whose pc is in [kGuestLo, kGuestHi): the guest's code.
    struct sock_filter f[] = {
        BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, instruction_pointer) + 4),
-@@ -2315,6 +2440,7 @@ void install_seccomp() {
+@@ -2315,6 +2447,7 @@ void install_seccomp() {
    // TSYNC: every thread of the process gets the filter.
    if (syscall(SYS_seccomp, SECCOMP_SET_MODE_FILTER, SECCOMP_FILTER_FLAG_TSYNC, &prog) != 0)
      fatal("seccomp: %s", strerror(errno));
