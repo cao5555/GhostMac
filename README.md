@@ -6,6 +6,17 @@
   <img src="docs/assets/ghostmac-hero.jpg" alt="GhostMac running macOS 27.3 Liquid Glass with Dynamic Island and iOS 26+ Liquid Glass shortcut bar on Xiaomi Pad 7S Pro" width="100%" />
 </p>
 
+## System Requirements
+
+| Component | Minimum Requirement | Notes |
+|---|---|---|
+| **Host Mac** | Apple Silicon (M1–M6), macOS 15+ | Requires Hypervisor.framework (HVF) |
+| **Host Memory (RAM)** | **16 GB unified memory** | 8 GB fixed for headless guest VM + 8 GB for host macOS, Metal `gpu-host`, and `VideoToolbox` |
+| **Host Storage** | **50 GB free disk space** | ~32 GB guest macOS rootfs + ~5 GB Debian ARM64 VM + ~1.3 GB NVDIMM files + build/shader cache headroom (64 GB+ recommended if keeping IPSW locally) |
+| **Android Tablet** | Android 11+ (API 30+), hardware HEVC decoder | USB-C cable (`adb`) or 5 GHz Wi-Fi LAN |
+
+> **Wallpaper Recommendation (Public Release)**: Use a **static wallpaper** (e.g., Sonoma Horizon or static 4K Golden Gate) by default so lower-core Apple Silicon Macs stay cool and responsive without CPU-decoding 4K 10-bit HEVC aerial videos. See [docs/INSTALL.md](docs/INSTALL.md#6-prepare-the-guest-macos-rootfs-static-wallpaper-recommended) for details.
+
 ## Highlights
 
 - **100% Headless on Mac Host**: Runs inside a zero-window QEMU HVF VM (`-display none`) on Apple Silicon (tested on Mac mini M6, 16 GB unified memory, fixed 8 GB guest RAM) — no floating VM windows, no screen mirroring clutter.
@@ -60,6 +71,8 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the full port map, memory l
 
 ## Quick Start
 
+> **Full step-by-step setup**: See the **[Installation & Deployment Guide (docs/INSTALL.md)](docs/INSTALL.md)** for complete toolchain prerequisites, upstream patch instructions, `mactouch_shm.ko` setup, and static wallpaper configuration.
+
 > **Note**: GhostMac does **not** redistribute macOS images, firmware, or proprietary Apple assets. Supply your own legally obtained macOS rootfs and build the upstream components with the patches in `ikernel-bridge/patches/`.
 
 ### 1. Build the macOS Feeder
@@ -86,6 +99,7 @@ cp config/example.toml config/local.toml
   - **Wi-Fi**: enter your Mac's LAN IP (`192.168.x.x`).
 
 ## Documentation
+- [Installation & Deployment Guide](docs/INSTALL.md)
 - [Architecture & Memory Map](docs/ARCHITECTURE.md)
 - [Acceptance Checklist & Benchmarks](docs/ACCEPTANCE.md)
 - [Troubleshooting Guide](docs/TROUBLESHOOTING.md)
