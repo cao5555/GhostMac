@@ -20,7 +20,9 @@
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
+#include <sys/time.h>
 #include <sys/uio.h>
+#include <sys/wait.h>
 #include <ucontext.h>
 #include <unistd.h>
 #include "x86_64_abi.h"
@@ -66,6 +68,8 @@ static const char* g_root_prefix = "";
 static int g_trace = 0;
 static uint64_t g_shared_cache_base = 0;
 static uint64_t g_stack_top = 0;
+static char g_self_exe[512] = "";
+extern char** environ;
 
 typedef struct {
     char sectname[16];
@@ -169,9 +173,33 @@ static void dispatch_darwin_x86_64(GhostMacX86_64Regs* r) {
         switch (sc.number) {
             case 1: { // exit
                 int code = (int)(sc.args[0] & 0xFF);
-                log_str("[ikernel-x86_64] guest BSD exit() -> clean shutdown\n");
+                if (g_trace) log_str("[ikernel-x86_64] guest BSD exit() -> clean shutdown\n");
                 syscall(SYS_exit_group, code);
                 _exit(code);
+            }
+            case 2:   // fork
+            case 66: { // vfork
+                pid_t pid = (pid_t)syscall(SYS_fork);
+                if (pid < 0) {
+                    ghostmac_apply_x86_64_result(r, (uint64_t)errno, 0, true);
+                } else if (pid == 0) {
+                    // Darwin x86_64 fork child: rax = parent_pid, rdx = 1
+                    ghostmac_apply_x86_64_result(r, (uint64_t)getppid(), 1, false);
+                } else {
+                    ghostmac_apply_x86_64_result(r, (uint64_t)pid, 0, false);
+                }
+                return;
+            }
+            case 7: { // wait4(pid, status, options, rusage)
+                int status = 0;
+                pid_t w = wait4((pid_t)(int32_t)sc.args[0], sc.args[1] ? &status : NULL, (int)sc.args[2], NULL);
+                if (w < 0) {
+                    ghostmac_apply_x86_64_result(r, (uint64_t)errno, 0, true);
+                } else {
+                    if (sc.args[1]) *(int*)(uintptr_t)sc.args[1] = status;
+                    ghostmac_apply_x86_64_result(r, (uint64_t)w, 0, false);
+                }
+                return;
             }
             case 3:    // read
             case 396: { // read_nocancel
@@ -233,15 +261,112 @@ static void dispatch_darwin_x86_64(GhostMacX86_64Regs* r) {
                 else        ghostmac_apply_x86_64_result(r, 0, 0, false);
                 return;
             }
+            case 39: // getppid
+                ghostmac_apply_x86_64_result(r, (uint64_t)getppid(), 0, false);
+                return;
+            case 41: { // dup
+                int nfd = dup((int)sc.args[0]);
+                if (nfd < 0) ghostmac_apply_x86_64_result(r, (uint64_t)errno, 0, true);
+                else         ghostmac_apply_x86_64_result(r, (uint64_t)nfd, 0, false);
+                return;
+            }
+            case 42: { // pipe() -> returns fd[0] in rax, fd[1] in rdx
+                int fds[2] = {-1, -1};
+                if (pipe(fds) < 0) ghostmac_apply_x86_64_result(r, (uint64_t)errno, 0, true);
+                else               ghostmac_apply_x86_64_result(r, (uint64_t)fds[0], (uint64_t)fds[1], false);
+                return;
+            }
             case 43: // getegid
                 ghostmac_apply_x86_64_result(r, (uint64_t)getegid(), 0, false);
+                return;
+            case 46: // sigaction (minimal stub)
+                if (sc.args[2]) memset((void*)(uintptr_t)sc.args[2], 0, 24);
+                ghostmac_apply_x86_64_result(r, 0, 0, false);
                 return;
             case 47: // getgid
                 ghostmac_apply_x86_64_result(r, (uint64_t)getgid(), 0, false);
                 return;
             case 48: // sigprocmask
+            case 329: // __pthread_sigmask
                 ghostmac_apply_x86_64_result(r, 0, 0, false);
                 return;
+            case 54: // ioctl -> ENOTTY (25) so isatty() returns 0 cleanly
+                ghostmac_apply_x86_64_result(r, 25 /* ENOTTY */, 0, true);
+                return;
+            case 58: { // readlink(path, buf, bufsiz)
+                char hp[512];
+                const char* gp = (const char*)(uintptr_t)sc.args[0];
+                resolve_guest_path(gp ? gp : "", hp, sizeof(hp));
+                ssize_t n = readlink(hp, (char*)(uintptr_t)sc.args[1], (size_t)sc.args[2]);
+                if (n < 0) ghostmac_apply_x86_64_result(r, (uint64_t)errno, 0, true);
+                else       ghostmac_apply_x86_64_result(r, (uint64_t)n, 0, false);
+                return;
+            }
+            case 59: { // execve(path, argv, envp) -> self-reenter ikernel_x86_64_runner via binfmt_misc
+                char hp[512];
+                const char* gp = (const char*)(uintptr_t)sc.args[0];
+                resolve_guest_path(gp ? gp : "", hp, sizeof(hp));
+                if (g_trace) {
+                    char tb[600];
+                    int tn = snprintf(tb, sizeof(tb), "  execve(\"%s\" -> \"%s\")\n", gp ? gp : "(null)", hp);
+                    if (tn > 0) (void)write(2, tb, (size_t)tn);
+                }
+                if (access(hp, X_OK) != 0) {
+                    ghostmac_apply_x86_64_result(r, (uint64_t)errno, 0, true);
+                    return;
+                }
+                char* const* gargv = (char* const*)(uintptr_t)sc.args[1];
+                char* const* genvp = (char* const*)(uintptr_t)sc.args[2];
+                char* new_argv[128];
+                int k = 0;
+                new_argv[k++] = g_self_exe;
+                if (g_root_prefix[0]) {
+                    new_argv[k++] = "--root";
+                    new_argv[k++] = (char*)g_root_prefix;
+                }
+                if (g_trace) new_argv[k++] = "--trace";
+                new_argv[k++] = hp;
+                if (gargv && gargv[0]) {
+                    for (int a = 1; gargv[a] && k < 126; ++a) new_argv[k++] = gargv[a];
+                }
+                new_argv[k] = NULL;
+                sigset_t unblock;
+                sigemptyset(&unblock);
+                sigaddset(&unblock, SIGILL);
+                sigaddset(&unblock, SIGSEGV);
+                sigprocmask(SIG_UNBLOCK, &unblock, NULL);
+                execve(g_self_exe, new_argv, genvp ? genvp : environ);
+                ghostmac_apply_x86_64_result(r, (uint64_t)errno, 0, true);
+                return;
+            }
+            case 81: // getpgrp
+                ghostmac_apply_x86_64_result(r, (uint64_t)getpgrp(), 0, false);
+                return;
+            case 82: { // setpgid
+                int rc = setpgid((pid_t)sc.args[0], (pid_t)sc.args[1]);
+                ghostmac_apply_x86_64_result(r, rc < 0 ? (uint64_t)errno : 0, 0, rc < 0);
+                return;
+            }
+            case 90: { // dup2
+                int nfd = dup2((int)sc.args[0], (int)sc.args[1]);
+                if (nfd < 0) ghostmac_apply_x86_64_result(r, (uint64_t)errno, 0, true);
+                else         ghostmac_apply_x86_64_result(r, (uint64_t)nfd, 0, false);
+                return;
+            }
+            case 116: { // gettimeofday(tv, tz)
+                struct timeval tv;
+                int rc = gettimeofday(&tv, NULL);
+                if (rc < 0) ghostmac_apply_x86_64_result(r, (uint64_t)errno, 0, true);
+                else {
+                    if (sc.args[0]) {
+                        int64_t* out = (int64_t*)(uintptr_t)sc.args[0];
+                        out[0] = (int64_t)tv.tv_sec;
+                        *(int32_t*)(out + 1) = (int32_t)tv.tv_usec;
+                    }
+                    ghostmac_apply_x86_64_result(r, 0, 0, false);
+                }
+                return;
+            }
             case 73: { // munmap
                 int rc = munmap((void*)(uintptr_t)sc.args[0], (size_t)sc.args[1]);
                 ghostmac_apply_x86_64_result(r, rc < 0 ? (uint64_t)errno : 0, 0, rc < 0);
@@ -252,7 +377,8 @@ static void dispatch_darwin_x86_64(GhostMacX86_64Regs* r) {
                 ghostmac_apply_x86_64_result(r, rc < 0 ? (uint64_t)errno : 0, 0, rc < 0);
                 return;
             }
-            case 92: { // fcntl
+            case 92:    // fcntl
+            case 406: { // fcntl_nocancel
                 int fd = (int)sc.args[0];
                 int cmd = (int)sc.args[1];
                 if (cmd == 50 /* F_GETPATH */ && sc.args[2]) {
@@ -263,8 +389,10 @@ static void dispatch_darwin_x86_64(GhostMacX86_64Regs* r) {
                         real_p[n] = '\0';
                         const char* out_p = real_p;
                         size_t plen = strlen(g_root_prefix);
-                        if (plen > 0 && strncmp(real_p, g_root_prefix, plen) == 0 && real_p[plen] == '/') {
-                            out_p = real_p + plen;
+                        if (plen > 0 && strncmp(real_p, g_root_prefix, plen) == 0) {
+                            out_p = real_p[plen] ? (real_p + plen) : "/";
+                        } else if (plen > 0) {
+                            out_p = "/";
                         }
                         strncpy((char*)(uintptr_t)sc.args[2], out_p, 1023);
                         ((char*)(uintptr_t)sc.args[2])[1023] = '\0';
@@ -306,6 +434,9 @@ static void dispatch_darwin_x86_64(GhostMacX86_64Regs* r) {
                 ghostmac_apply_x86_64_result(r, 0, 0, false);
                 return;
             }
+            case 195: // setrlimit
+                ghostmac_apply_x86_64_result(r, 0, 0, false);
+                return;
             case 197: { // mmap (auto-patch PROT_EXEC mappings for Darwin `syscall` 0F 05)
                 int req_prot = (int)sc.args[2];
                 int is_exec = (req_prot & PROT_EXEC) != 0;
@@ -330,13 +461,23 @@ static void dispatch_darwin_x86_64(GhostMacX86_64Regs* r) {
                             }
                         }
                         uint8_t* b = (uint8_t*)p;
-                        if (scan_len >= sizeof(MachHeader64) && *(uint32_t*)b == MH_MAGIC_64) {
+                        int should_patch = 0;
+                        if (!is_anon && fd >= 0) {
+                            char proc_fd[64], real_p[512];
+                            snprintf(proc_fd, sizeof(proc_fd), "/proc/self/fd/%d", fd);
+                            ssize_t rn = readlink(proc_fd, real_p, sizeof(real_p) - 1);
+                            if (rn > 0) {
+                                real_p[rn] = '\0';
+                                if (strstr(real_p, "libsystem_kernel.dylib") != NULL ||
+                                    strstr(real_p, "/usr/lib/dyld") != NULL) {
+                                    should_patch = 1;
+                                }
+                            }
+                        }
+                        if (should_patch && scan_len >= sizeof(MachHeader64) && *(uint32_t*)b == MH_MAGIC_64) {
                             (void)patch_macho_text_syscalls(b, scan_len);
                         } else {
                             add_exec_range((uint64_t)(uintptr_t)p, (uint64_t)(uintptr_t)p + scan_len);
-                            for (size_t k = 0; k + 1 < scan_len; ++k) {
-                                if (b[k] == 0x0F && b[k + 1] == 0x05) { b[k] = 0x0F; b[k + 1] = 0x0B; }
-                            }
                         }
                         mprotect(p, (size_t)sc.args[1], req_prot);
                         if (g_trace) {
@@ -785,7 +926,7 @@ typedef struct {
     char dylinker[256];
 } LoadedMachO;
 
-static int load_macho_image(const char* path, uint64_t slide, LoadedMachO* out) {
+static int load_macho_image(const char* path, uint64_t slide, int patch_syscalls, LoadedMachO* out) {
     memset(out, 0, sizeof(*out));
     FILE* f = fopen(path, "rb");
     if (!f) { perror(path); return -1; }
@@ -837,7 +978,11 @@ static int load_macho_image(const char* path, uint64_t slide, LoadedMachO* out) 
                     memcpy(m, data + slice_off + seg.fileoff, (size_t)seg.filesize);
                 }
                 if (strncmp(seg.segname, "__TEXT", 6) == 0) {
-                    out->patched_sites += patch_macho_text_syscalls((uint8_t*)m, (size_t)seg.filesize);
+                    if (patch_syscalls) {
+                        out->patched_sites += patch_macho_text_syscalls((uint8_t*)m, (size_t)seg.filesize);
+                    } else {
+                        add_exec_range(addr, addr + seg.filesize);
+                    }
                     mprotect(m, (size_t)seg.vmsize, PROT_READ | PROT_EXEC);
                 }
             }
@@ -866,6 +1011,10 @@ static int load_macho_image(const char* path, uint64_t slide, LoadedMachO* out) 
 }
 
 int main(int argc, char** argv) {
+    ssize_t exelen = readlink("/proc/self/exe", g_self_exe, sizeof(g_self_exe) - 1);
+    if (exelen > 0) g_self_exe[exelen] = '\0';
+    else snprintf(g_self_exe, sizeof(g_self_exe), "%s", argv[0]);
+
     int argi = 1;
     while (argi < argc && argv[argi][0] == '-') {
         if (strcmp(argv[argi], "--root") == 0 && argi + 1 < argc) {
@@ -882,13 +1031,19 @@ int main(int argc, char** argv) {
     }
 
     LoadedMachO main_img;
-    if (load_macho_image(argv[argi], 0, &main_img) != 0) {
+    if (load_macho_image(argv[argi], 0, 0, &main_img) != 0) {
         fprintf(stderr, "[ikernel-x86_64] Failed to load %s\n", argv[argi]);
         return 1;
     }
 
     uint64_t entry_rip = main_img.entry_rip;
     int using_dyld = 0;
+    if (!main_img.dylinker[0] && main_img.mh_addr) {
+        // Static Mach-O (no dyld): patch its own __text syscalls
+        mprotect((void*)(uintptr_t)main_img.mh_addr, 0x10000, PROT_READ | PROT_WRITE);
+        main_img.patched_sites += patch_macho_text_syscalls((uint8_t*)(uintptr_t)main_img.mh_addr, 0x10000);
+        mprotect((void*)(uintptr_t)main_img.mh_addr, 0x10000, PROT_READ | PROT_EXEC);
+    }
     if (main_img.dylinker[0]) {
         // Attempt to pre-map macOS 10.13-10.15 dyld_shared_cache_x86_64(h) if present in --root
         if (g_root_prefix[0]) {
@@ -902,10 +1057,12 @@ int main(int argc, char** argv) {
         char dyld_host[512];
         resolve_guest_path(main_img.dylinker, dyld_host, sizeof(dyld_host));
         LoadedMachO dyld_img;
-        if (load_macho_image(dyld_host, 0x200000000ULL, &dyld_img) == 0 && dyld_img.entry_rip) {
-            fprintf(stderr, "[ikernel-x86_64] Loaded dyld %s @0x%llx (entry=0x%llx, %zu patched syscalls)\n",
-                    dyld_host, (unsigned long long)dyld_img.mh_addr,
-                    (unsigned long long)dyld_img.entry_rip, dyld_img.patched_sites);
+        if (load_macho_image(dyld_host, 0x200000000ULL, 1, &dyld_img) == 0 && dyld_img.entry_rip) {
+            if (g_trace) {
+                fprintf(stderr, "[ikernel-x86_64] Loaded dyld %s @0x%llx (entry=0x%llx, %zu patched syscalls)\n",
+                        dyld_host, (unsigned long long)dyld_img.mh_addr,
+                        (unsigned long long)dyld_img.entry_rip, dyld_img.patched_sites);
+            }
             entry_rip = dyld_img.entry_rip;
             using_dyld = 1;
         }
@@ -948,7 +1105,7 @@ int main(int argc, char** argv) {
     struct sigaction sa;
     memset(&sa, 0, sizeof(sa));
     sa.sa_sigaction = sigill_handler;
-    sa.sa_flags = SA_SIGINFO | SA_ONSTACK;
+    sa.sa_flags = SA_SIGINFO | SA_ONSTACK | SA_NODEFER;
     if (sigaction(SIGILL, &sa, NULL) != 0) { perror("sigaction"); return 1; }
 
     struct sigaction sa_segv;
@@ -960,7 +1117,7 @@ int main(int argc, char** argv) {
     size_t stack_sz = 2 * 1024 * 1024;
     void* stack = mmap(NULL, stack_sz, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     g_stack_top = (uint64_t)(uintptr_t)stack + stack_sz;
-    uint64_t* sp = (uint64_t*)(((uint64_t)(uintptr_t)stack + stack_sz - 256) & ~0xFULL);
+    uint64_t* sp = (uint64_t*)(((uint64_t)(uintptr_t)stack + stack_sz - 1024) & ~0xFULL);
 
     int guest_argc = argc - argi;
     if (using_dyld) {
@@ -969,12 +1126,14 @@ int main(int argc, char** argv) {
         static char ptr_munge_kv[] = "ptr_munge=0x1122334455667788";
         static char stack_guard_kv[] = "stack_guard=0x0123456789abcdef";
         static char malloc_entropy_kv[] = "malloc_entropy=0x1122334455667788,0x99aabbccddeeff00";
+        static char default_path_env[] = "PATH=/bin:/usr/bin:/sbin:/usr/sbin";
         snprintf(exec_path_kv, sizeof(exec_path_kv), "executable_path=%s", argv[argi]);
         int k = 0;
         sp[k++] = main_img.mh_addr;
         sp[k++] = (uint64_t)guest_argc;
         for (int a = 0; a < guest_argc; ++a) sp[k++] = (uint64_t)(uintptr_t)argv[argi + a];
         sp[k++] = 0; // end argv
+        sp[k++] = (uint64_t)(uintptr_t)default_path_env;
         sp[k++] = 0; // end envp
         sp[k++] = (uint64_t)(uintptr_t)exec_path_kv;
         sp[k++] = (uint64_t)(uintptr_t)ptr_munge_kv;
@@ -983,8 +1142,10 @@ int main(int argc, char** argv) {
         sp[k++] = 0; // end apple
     }
 
-    fprintf(stderr, "[ikernel-x86_64] Loaded %s: entry=0x%llx, patched %zu syscall(0F 05) sites (dyld=%d) -> entering guest...\n",
-            argv[argi], (unsigned long long)entry_rip, main_img.patched_sites, using_dyld);
+    if (g_trace) {
+        fprintf(stderr, "[ikernel-x86_64] Loaded %s: entry=0x%llx, patched %zu syscall(0F 05) sites (dyld=%d) -> entering guest...\n",
+                argv[argi], (unsigned long long)entry_rip, main_img.patched_sites, using_dyld);
+    }
 
     ghostmac_x86_64_enter_guest(entry_rip, (uint64_t)(uintptr_t)sp, guest_argc, argv + argi);
     return 0;
