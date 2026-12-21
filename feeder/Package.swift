@@ -5,7 +5,8 @@ let package = Package(
     name: "MacTouchFeeder",
     platforms: [.macOS(.v14)],
     products: [
-        .executable(name: "mac-touch-feeder", targets: ["MacTouchFeeder"])
+        .executable(name: "mac-touch-feeder", targets: ["MacTouchFeeder"]),
+        .executable(name: "ghostmac-window", targets: ["GhostMacWindow"])
     ],
     targets: [
         .executableTarget(
@@ -16,6 +17,15 @@ let package = Package(
                 .linkedFramework("CoreMedia"),
                 .linkedFramework("CoreVideo"),
                 .linkedFramework("Network")
+            ]
+        ),
+        .executableTarget(
+            name: "GhostMacWindow",
+            path: "Sources/GhostMacWindow",
+            linkerSettings: [
+                .linkedFramework("AppKit"),
+                .linkedFramework("Metal"),
+                .linkedFramework("QuartzCore")
             ]
         )
     ]

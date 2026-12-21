@@ -25,9 +25,9 @@
   - `1024 MiB` GPU region NVDIMM + `256 MiB` surface/RPC NVDIMM mapped as cacheable `MT_NORMAL` via a 55-line Linux kernel module (`mactouch_shm.ko`).
   - Native macOS `gpu-host` offloads Vulkan/Metal rendering directly to Apple Silicon Metal (**0 Metal shader compilation errors** on Liquid Glass shaders).
   - Double-buffered `BGRA8` NVDIMM scanout wrapped directly into `CVPixelBufferCreateWithBytes` → hardware `VideoToolbox` HEVC encode (**~9.1–9.8 ms** encode, **~15 ms** glass-to-photon).
-- **USB-C Zero-Drop & Wi-Fi Wireless Streaming**:
-  - **USB-C Mode (Default)**: Full-duplex `TCP_NODELAY` over `adb reverse tcp:19000 tcp:19000` (`0%` frame drop, instant cached IDR keyframe on connect).
-  - **Wi-Fi LAN Mode**: Switch the host IP in the tablet app Settings to your Mac's LAN IP (`0.0.0.0:19000` listens on all interfaces, with UDP fallback on `:19001`).
+- **Two Display Modes (Tablet Stream OR Native Local macOS Window)**:
+  - **Headless Tablet Mode** (`./scripts/start-ikernel-stack.sh`): Zero host VM windows; streams via VideoToolbox HEVC over USB-C (`adb reverse`, ~15 ms) or Wi-Fi LAN (`0.0.0.0:19000`) to an Android tablet.
+  - **Native Local Window Mode** (`./scripts/start-local-window.sh`): Standalone 173 KB `ghostmac-window` AppKit + Metal viewer reading the same zero-copy NVDIMM `BGRA8` scanout directly (`< 1 ms` local latency, zero VideoToolbox encode, single-pass Metal scanout + hardware cursor plane, full macOS keyboard/mouse/scroll HID forwarding — **no Android tablet required**).
 - **iOS 26+ Liquid Glass Android Kiosk Client**:
   - Collapsible top Liquid Glass shortcut bar (`Esc`, `Tab`, sticky `⌃`/`⌥`/`⌘`, `⌘Space`, `⌨`, `⚙`) with **adjustable glass opacity (`10%–100%`)** and launcher long-press shortcut to Settings.
   - **Auto-hide soft keyboard icon** when a Bluetooth/USB hardware keyboard is connected.
@@ -86,17 +86,32 @@ cd feeder && swift build -c release
 adb install -r android/build-cli/MacTouchKiosk-debug.apk
 ```
 
-### 3. Start / Stop the Headless Stack
+### 3. Start / Stop
 ```bash
 cp config/example.toml config/local.toml
-./scripts/start-ikernel-stack.sh   # Starts gpu-host, headless Debian HVF VM, ikernel, adb reverse, feeder
-./scripts/stop-ikernel-stack.sh    # Cleanly stops all daemons
+
+# Option A: Headless Mac -> Android Tablet Touchscreen Mode (zero host windows)
+./scripts/start-ikernel-stack.sh
+
+# Option B: Native Local macOS Window Mode (no Android tablet required, < 1 ms zero-copy Metal)
+./scripts/start-local-window.sh
+
+# Stop all daemons (or simply click Apple Menu -> Shut Down inside guest macOS)
+./scripts/stop-ikernel-stack.sh
 ```
 
 ### 4. Switching Between USB-C & Wi-Fi
 - Long-press the **MacTouch Kiosk** icon on your Android home screen (or tap `⚙` in the top Liquid Glass bar) to open Settings:
   - **USB-C**: tap `USB-C (127.0.0.1)` (uses `adb reverse tcp:19000 tcp:19000`).
   - **Wi-Fi**: enter your Mac's LAN IP (`192.168.x.x`).
+
+## Roadmap
+
+Because GhostMac decouples guest macOS userland from Apple's XNU kernel, hardware kexts, and AGX GPU generation, we are evolving it into a general-purpose **Apple Silicon multi-version & custom-device-tree ARM64 macOS runtime**:
+
+- [x] **Phase 1 — Native Local Zero-Copy Metal Window (`ghostmac-window`)**: Run GhostMac directly in a native macOS window without an Android tablet (`< 1 ms` latency, zero VideoToolbox encode, full keyboard/mouse/scroll HID + hardware cursor plane).
+- [ ] **Phase 2 — Declarative Device-Tree Profiles**: Switch guest identity (`Mac17,11` touch MBP, notchless MacBook Air, 4K iMac, custom DPI/aspect ratio, Dynamic Island toggle) via simple `.toml` profiles.
+- [ ] **Phase 3 — Multi-Version ARM64 macOS Matrix**: Expand Darwin/IOKit/Metal SPI compatibility to boot older ARM64 macOS releases (macOS 14/15/26+) on the newest Apple Silicon Macs for legacy app testing and preservation.
 
 ## Documentation
 - [Installation & Deployment Guide](docs/INSTALL.md)
