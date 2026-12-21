@@ -44,8 +44,9 @@ Native ARM64 macOS gpu-host (KosmicKrisp -> Apple Silicon Metal) + GhostMac.app
   - Architecture spec (`docs/X86_64_ROSETTA_DESIGN.md`).
   - Concrete x86_64 Darwin ABI header (`ikernel-bridge/x86_64-proto/x86_64_abi.h`) and x86_64 Mach-O + `0x0F 0x05` syscall site scanner (`x86_64_macho_probe.c`).
   - Experimental macOS 10.15 Catalina & 10.14 Mojave catalog entries in `GhostMac.app`.
-- **M4.1 — Hello World x86_64 Mach-O**:
-  - Cross-compile `ikernel-linux-x86_64` with `entry_x86_64.S` + `SIGSYS` seccomp trap handler and run a real x86_64 macOS `/bin/echo` under FEX-Emu / Linux Rosetta.
+- **M4.1 (Completed — Live x86_64 macOS Mach-O Execution on Apple Silicon ARM64)**:
+  - Implemented `entry_x86_64.S`, `ikernel_x86_64_runner.c` (Mach-O 64-bit x86_64 loader + in-place 2-byte `syscall` `0F 05` → `ud2` `0F 0B` patcher + `SIGILL` Darwin BSD/Mach dispatcher + `%gs` TSD via `ARCH_SET_GS`), and `hello_darwin_x86_64.S`.
+  - **Verified Live**: Compiled a real x86_64 macOS Mach-O (`clang -arch x86_64`), cross-compiled `ikernel_x86_64_runner` (`x86_64-linux-gnu-gcc`), and executed Darwin `getpid` (`0x2000014`) + `write` (`0x2000004`) + `exit(0)` (`0x2000001`) cleanly (`EXIT_CODE=0`) on Apple Silicon ARM64 Linux.
 - **M4.2 — `dyld_shared_cache_x86_64` & `launchd`**:
   - Load Catalina/Mojave `dyld_shared_cache_x86_64`, `%gs` pthread TSD, and boot CLI userland.
 - **M4.3 — OpenGL → Metal Bridge & `WindowServer`**:
