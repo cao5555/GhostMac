@@ -49,6 +49,7 @@ ikernel-bridge/dist/
 docs/SESSION-NOTES.md
 
 # Swift & Android build outputs
+dist/
 feeder/.build/
 feeder/.swiftpm/
 android/.gradle/

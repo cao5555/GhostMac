@@ -76,8 +76,13 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the full port map, memory l
 
 > **Note**: GhostMac does **not** redistribute macOS images, firmware, or proprietary Apple assets. Supply your own legally obtained macOS rootfs and build the upstream components with the patches in `ikernel-bridge/patches/`.
 
-### 1. Build the macOS Feeder
+### 1. Build the Native macOS GUI App (`GhostMac.app`) & Feeder
 ```bash
+# Build & codesign dist/GhostMac.app (native SwiftUI + zero-copy Metal GUI, no Xcode required)
+./scripts/build-app.sh
+open dist/GhostMac.app
+
+# Or build the headless CLI feeder only
 cd feeder && swift build -c release
 ```
 

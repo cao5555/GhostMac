@@ -1,0 +1,307 @@
+import AppKit
+import SwiftUI
+
+final class ContentUIState: ObservableObject {
+    @Published var showingCreateSheet = false
+    @Published var editingVM: GhostVMConfig? = nil
+    @Published var showingAppPrefs = false
+}
+
+struct ContentView: View {
+    @EnvironmentObject var store: VMStore
+    @StateObject private var ui = ContentUIState()
+
+    var body: some View {
+        NavigationSplitView {
+            sidebar
+        } detail: {
+            detailPane
+        }
+        .navigationSplitViewStyle(.balanced)
+        .sheet(isPresented: $ui.showingCreateSheet) {
+            CreateVMSheet().environmentObject(store)
+        }
+        .sheet(item: $ui.editingVM) { vm in
+            VMSettingsSheet(vm: vm).environmentObject(store)
+        }
+        .sheet(isPresented: $ui.showingAppPrefs) {
+            AppStartupPrefsSheet().environmentObject(store)
+        }
+        .toolbar {
+            ToolbarItemGroup(placement: .primaryAction) {
+                if let vm = store.selectedVM {
+                    let st = store.state(for: vm.id)
+                    if st == .running {
+                        Button {
+                            store.restartVM(vm)
+                        } label: {
+                            Label("Restart", systemImage: "arrow.clockwise")
+                        }
+                        Button {
+                            store.shutDownVM(vm)
+                        } label: {
+                            Label("Shut Down", systemImage: "power")
+                        }
+                        Button {
+                            NSApp.keyWindow?.toggleFullScreen(nil)
+                        } label: {
+                            Label("Full Screen", systemImage: "arrow.up.left.and.arrow.down.right")
+                        }
+                    } else {
+                        Button {
+                            store.startVM(vm)
+                        } label: {
+                            Label("Start", systemImage: "play.fill")
+                        }
+                        .disabled(st == .starting)
+                    }
+                    Button {
+                        ui.editingVM = vm
+                    } label: {
+                        Label("VM Settings", systemImage: "slider.horizontal.3")
+                    }
+                }
+                Button {
+                    ui.showingAppPrefs = true
+                } label: {
+                    Label("Startup Preferences", systemImage: "gearshape")
+                }
+            }
+        }
+    }
+
+    private var sidebar: some View {
+        List(selection: Binding(
+            get: { store.selectedVMId },
+            set: { store.selectVM($0) }
+        )) {
+            Section("Virtual Machines") {
+                ForEach(store.vms) { vm in
+                    HStack(spacing: 10) {
+                        Circle()
+                            .fill(statusColor(for: store.state(for: vm.id)))
+                            .frame(width: 9, height: 9)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(vm.name)
+                                .font(.headline)
+                                .lineLimit(1)
+                            Text("\(vm.model) • \(vm.memoryGB) GB • \(store.state(for: vm.id).rawValue)")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                    }
+                    .padding(.vertical, 4)
+                    .tag(vm.id)
+                    .contextMenu {
+                        let st = store.state(for: vm.id)
+                        if st == .stopped {
+                            Button("Start VM") { store.startVM(vm) }
+                        } else {
+                            Button("Restart VM") { store.restartVM(vm) }
+                            Button("Shut Down VM") { store.shutDownVM(vm) }
+                        }
+                        Divider()
+                        Button("Settings (Memory & Identity)…") {
+                            ui.editingVM = vm
+                        }
+                        Divider()
+                        Button("Delete VM", role: .destructive) {
+                            store.deleteVM(vm)
+                        }
+                    }
+                }
+            }
+        }
+        .listStyle(.sidebar)
+        .navigationSplitViewColumnWidth(min: 220, ideal: 260, max: 320)
+        .safeAreaInset(edge: .bottom) {
+            HStack {
+                Button {
+                    ui.showingCreateSheet = true
+                } label: {
+                    Label("New VM", systemImage: "plus")
+                }
+                .buttonStyle(.borderedProminent)
+                Spacer()
+                Text(store.statusLog)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            .padding(10)
+            .background(.ultraThinMaterial)
+        }
+    }
+
+    @ViewBuilder
+    private var detailPane: some View {
+        if let vm = store.selectedVM {
+            let st = store.state(for: vm.id)
+            if st == .running {
+                ZStack(alignment: .topTrailing) {
+                    MetalViewportRepresentable(
+                        host: "127.0.0.1",
+                        port: UInt16(vm.panelPort),
+                        shmPath: "\(store.workspaceRoot)/tmp/mactouch-gpu-surface-ram.bin"
+                    )
+                    .aspectRatio(CGFloat(vm.panelWidth) / CGFloat(max(1, vm.panelHeight)), contentMode: .fit)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(Color.black)
+                }
+            } else {
+                vmOverviewCard(vm: vm, state: st)
+            }
+        } else {
+            emptyWelcomePane
+        }
+    }
+
+    private var emptyWelcomePane: some View {
+        VStack(spacing: 20) {
+            Image(systemName: "desktopcomputer")
+                .font(.system(size: 64))
+                .foregroundStyle(.tint)
+            Text("Welcome to GhostMac")
+                .font(.largeTitle.bold())
+            Text("Run custom device-tree ARM64 macOS VMs on Apple Silicon with zero-copy Metal rendering.")
+                .font(.body)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: 440)
+
+            HStack(spacing: 14) {
+                Button {
+                    ui.showingCreateSheet = true
+                } label: {
+                    Label("Create Virtual Machine", systemImage: "plus.circle.fill")
+                        .font(.headline)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.large)
+
+                if store.vms.isEmpty {
+                    Button("Import Existing Local VM") {
+                        store.importExistingDefaultVM()
+                    }
+                    .controlSize(.large)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .padding(40)
+    }
+
+    private func vmOverviewCard(vm: GhostVMConfig, state: VMRunState) -> some View {
+        VStack(spacing: 22) {
+            Image(systemName: "laptopcomputer")
+                .font(.system(size: 56))
+                .foregroundStyle(.blue)
+
+            VStack(spacing: 4) {
+                Text(vm.name).font(.title.bold())
+                Text("\(vm.macOSVersion) (\(vm.macOSBuild)) • \(vm.model) • \(vm.cpuBrand)")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }
+
+            HStack(spacing: 24) {
+                specBadge(title: "Memory", value: "\(vm.memoryGB) GB")
+                specBadge(title: "Disk", value: "\(vm.diskGB) GB")
+                specBadge(title: "CPU", value: "\(vm.vcpus) vCPUs")
+                specBadge(title: "Display", value: "\(vm.panelWidth)×\(vm.panelHeight)@\(vm.panelPPI)")
+            }
+
+            if let err = store.lastError {
+                Text(err)
+                    .font(.caption)
+                    .foregroundStyle(.red)
+                    .padding(.horizontal)
+            }
+
+            HStack(spacing: 12) {
+                Button {
+                    store.startVM(vm)
+                } label: {
+                    Label(state == .starting ? "Starting…" : "Start Virtual Machine", systemImage: "play.fill")
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 6)
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.large)
+                .disabled(state == .starting)
+
+                Button {
+                    ui.editingVM = vm
+                } label: {
+                    Label("Settings", systemImage: "slider.horizontal.3")
+                }
+                .controlSize(.large)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .padding(40)
+    }
+
+    private func specBadge(title: String, value: String) -> some View {
+        VStack(spacing: 4) {
+            Text(title).font(.caption).foregroundStyle(.secondary)
+            Text(value).font(.headline.monospacedDigit())
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12))
+    }
+
+    private func statusColor(for st: VMRunState) -> Color {
+        switch st {
+        case .running: return .green
+        case .starting, .restarting, .stopping: return .orange
+        case .stopped: return .gray
+        }
+    }
+}
+
+struct AppStartupPrefsSheet: View {
+    @EnvironmentObject var store: VMStore
+    @Environment(\.dismiss) var dismiss
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Text("GhostMac Preferences").font(.title3.bold())
+                Spacer()
+                Button("Done") {
+                    store.savePreferences()
+                    dismiss()
+                }
+                .buttonStyle(.borderedProminent)
+            }
+            .padding()
+            Divider()
+            Form {
+                Section("Startup Behavior") {
+                    Picker("When GhostMac Opens", selection: $store.preferences.startupBehavior) {
+                        ForEach(StartupBehavior.allCases) { b in
+                            Text(b.label).tag(b)
+                        }
+                    }
+                    if store.preferences.startupBehavior == .specificVM {
+                        Picker("Default VM", selection: $store.preferences.startupVMId) {
+                            ForEach(store.vms) { vm in
+                                Text(vm.name).tag(Optional(vm.id))
+                            }
+                        }
+                    }
+                }
+                Section("Workspace") {
+                    TextField("GhostMac Workspace Directory", text: $store.preferences.workspaceRoot)
+                }
+            }
+            .formStyle(.grouped)
+        }
+        .frame(width: 480, height: 300)
+    }
+}

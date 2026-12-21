@@ -1,0 +1,123 @@
+import SwiftUI
+
+final class VMSettingsEditorState: ObservableObject {
+    @Published var vm: GhostVMConfig
+    init(vm: GhostVMConfig) { self.vm = vm }
+}
+
+struct VMSettingsSheet: View {
+    @EnvironmentObject var store: VMStore
+    @Environment(\.dismiss) var dismiss
+    @StateObject private var editor: VMSettingsEditorState
+
+    init(vm: GhostVMConfig) {
+        _editor = StateObject(wrappedValue: VMSettingsEditorState(vm: vm))
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Text("Settings — \(editor.vm.name)")
+                    .font(.title3.bold())
+                Spacer()
+                Button("Cancel") { dismiss() }
+            }
+            .padding()
+
+            Divider()
+
+            Form {
+                Section("Resources") {
+                    TextField("VM Name", text: $editor.vm.name)
+                    VStack(alignment: .leading) {
+                        HStack {
+                            Text("Memory (RAM)")
+                            Spacer()
+                            Text("\(editor.vm.memoryGB) GB").monospacedDigit().bold()
+                        }
+                        Slider(
+                            value: Binding(get: { Double(editor.vm.memoryGB) }, set: { editor.vm.memoryGB = Int($0) }),
+                            in: 4...16,
+                            step: 1
+                        )
+                    }
+                    Stepper("CPU Cores: \(editor.vm.vcpus) vCPUs", value: $editor.vm.vcpus, in: 2...12)
+                    Stepper("Virtual Disk: \(editor.vm.diskGB) GB", value: $editor.vm.diskGB, in: 32...256, step: 8)
+                }
+
+                Section("Device-Tree Identity") {
+                    Picker("Apply Preset", selection: Binding(
+                        get: { IdentityPreset.all.first(where: { $0.model == editor.vm.model })?.id ?? "" },
+                        set: { id in
+                            if let p = IdentityPreset.all.first(where: { $0.id == id }) {
+                                editor.vm.model = p.model
+                                editor.vm.cpuBrand = p.cpuBrand
+                                editor.vm.board = p.board
+                                editor.vm.targetType = p.targetType
+                                editor.vm.hostname = p.hostname
+                                editor.vm.panelWidth = p.width
+                                editor.vm.panelHeight = p.height
+                                editor.vm.panelPPI = p.ppi
+                                editor.vm.dynamicIsland = p.dynamicIsland
+                            }
+                        }
+                    )) {
+                        Text("Custom").tag("")
+                        ForEach(IdentityPreset.all) { p in
+                            Text(p.displayName).tag(p.id)
+                        }
+                    }
+
+                    TextField("Model Identifier (hw.model)", text: $editor.vm.model)
+                    TextField("CPU Brand (machdep.cpu.brand_string)", text: $editor.vm.cpuBrand)
+                    TextField("Board (hw.target)", text: $editor.vm.board)
+                    TextField("Serial Number", text: $editor.vm.serial)
+                    HStack {
+                        TextField("Panel Width", value: $editor.vm.panelWidth, format: .number)
+                        TextField("Panel Height", value: $editor.vm.panelHeight, format: .number)
+                        TextField("PPI", value: $editor.vm.panelPPI, format: .number)
+                    }
+                    Picker("Dynamic Island", selection: $editor.vm.dynamicIsland) {
+                        ForEach(DynamicIslandMode.allCases) { m in
+                            Text(m.label).tag(m)
+                        }
+                    }
+                }
+
+                Section("App Startup Preference") {
+                    Picker("On Launch Show", selection: $store.preferences.startupBehavior) {
+                        ForEach(StartupBehavior.allCases) { b in
+                            Text(b.label).tag(b)
+                        }
+                    }
+                    if store.preferences.startupBehavior == .specificVM {
+                        Picker("Startup VM", selection: $store.preferences.startupVMId) {
+                            ForEach(store.vms) { item in
+                                Text(item.name).tag(Optional(item.id))
+                            }
+                        }
+                    }
+                }
+            }
+            .formStyle(.grouped)
+
+            Divider()
+
+            HStack {
+                Text("Changes take effect on next VM restart.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Button("Save Changes") {
+                    store.updateVM(editor.vm)
+                    store.savePreferences()
+                    dismiss()
+                }
+                .buttonStyle(.borderedProminent)
+                .keyboardShortcut(.defaultAction)
+            }
+            .padding()
+        }
+        .frame(width: 540, height: 600)
+    }
+}
