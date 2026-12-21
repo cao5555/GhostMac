@@ -1,0 +1,85 @@
+diff --git a/crates/reims-vgpu-graphics/src/region/unix.rs b/crates/reims-vgpu-graphics/src/region/unix.rs
+index ff0397d..3bf4663 100644
+--- a/crates/reims-vgpu-graphics/src/region/unix.rs
++++ b/crates/reims-vgpu-graphics/src/region/unix.rs
+@@ -8,6 +8,40 @@ pub(super) const COMMITTED_AS_MADE: bool = true;
+ /// `None` where the host refuses the mapping. All of it is usable at once, `committed` or not.
+ pub(super) fn map(len: usize, committed: usize) -> Option<*mut u8> {
+     let _ = committed;
++    if let Ok(path) = std::env::var("MACTOUCH_GPU_REGION_SHM") {
++        if !path.is_empty() {
++            if let Ok(cpath) = std::ffi::CString::new(path) {
++                let fd = unsafe {
++                    libc::open(
++                        cpath.as_ptr(),
++                        libc::O_RDWR | libc::O_CREAT | libc::O_CLOEXEC,
++                        0o600,
++                    )
++                };
++                if fd >= 0 {
++                    let ok = unsafe { libc::ftruncate(fd, len as libc::off_t) } == 0;
++                    let base = if ok {
++                        unsafe {
++                            libc::mmap(
++                                std::ptr::null_mut(),
++                                len,
++                                libc::PROT_READ | libc::PROT_WRITE,
++                                libc::MAP_SHARED,
++                                fd,
++                                0,
++                            )
++                        }
++                    } else {
++                        libc::MAP_FAILED
++                    };
++                    unsafe { libc::close(fd) };
++                    if base != libc::MAP_FAILED {
++                        return Some(base.cast());
++                    }
++                }
++            }
++        }
++    }
+     // SAFETY: a fresh anonymous mapping, at an address the kernel picks.
+     let base = unsafe {
+         libc::mmap(
+diff --git a/guest/bundle/src/RgfxMetalDevice.mm b/guest/bundle/src/RgfxMetalDevice.mm
+index 385b6e2..93a461b 100644
+--- a/guest/bundle/src/RgfxMetalDevice.mm
++++ b/guest/bundle/src/RgfxMetalDevice.mm
+@@ -1131,9 +1131,17 @@ @implementation RgfxMetalDevice {
+ 
+ RGFX_LOG_UNRECOGNIZED
+ 
++#ifdef RGFX_CATALINA_BASE
++- (void)_setAcceleratorService:(id)service { (void)service; }
++#endif
++
+ - (instancetype)initWithAcceleratorPort:(mach_port_t)port
+ {
++#ifdef RGFX_CATALINA_BASE
++	self = [super init];
++#else
+ 	self = [super initWithAcceleratorPort:port];
++#endif
+ 	if (self == nil) {
+ 		// Apple's IOGPU base declined the accelerator: its own device calls (RgfxIOGPUReplies.hpp)
+ 		// failed in this process, or its sandbox refused them.
+diff --git a/guest/bundle/src/RgfxMetalPrivate.h b/guest/bundle/src/RgfxMetalPrivate.h
+index a4a9c8a..0b12164 100644
+--- a/guest/bundle/src/RgfxMetalPrivate.h
++++ b/guest/bundle/src/RgfxMetalPrivate.h
+@@ -47,9 +47,13 @@
+ // point Metal calls and the one base method our `-init` chains to with `super`.
+ // (Selector `-initWithAcceleratorPort:` type-encoding `@20@0:8I16`: returns id,
+ // takes a mach_port_t.)
++#ifdef RGFX_CATALINA_BASE
++#define IOGPUMetalDevice _MTLDevice
++#else
+ @interface IOGPUMetalDevice : _MTLDevice
+ - (nullable instancetype)initWithAcceleratorPort:(mach_port_t)port;
+ @end
++#endif
+ 
+ // measured: macOS 27 and 26.6.1 (the x86-64 guest, on our device) Metal.framework — the base
+ // device class's own selectors the Core Image link route calls on `super`, implemented only by

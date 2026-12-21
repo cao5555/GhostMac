@@ -119,6 +119,38 @@ index 0439473..88bf78a 100644
    if (g[0] == '/' || static_cast<int32_t>(dirfd) == d::AT_FDCWD_)
      return path::resolve(g, follow, host_out, guest_out, nullptr, no_link_anywhere);
    char base[path::kMax];
+diff --git a/kernel/bsd_misc.cpp b/kernel/bsd_misc.cpp
+index d35f0bc..37babf0 100644
+--- a/kernel/bsd_misc.cpp
++++ b/kernel/bsd_misc.cpp
+@@ -697,6 +697,19 @@ bool misc_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
+       *out = fileport_makefd(static_cast<uint32_t>(a[0]));
+       return true;
+     case B_csrctl:
++#if defined(__x86_64__)
++      // On x86_64 macOS 10.15 Catalina, report SIP disabled (0x77) so _gpu_bundle_find_trusted
++      // loads our reims-graphics.bundle from /Library/GPUBundles without SF_RESTRICTED.
++      if (a[0] == 1 /*CSR_SYSCALL_GET_ACTIVE_CONFIG*/ && a[1] && a[2] >= 4) {
++        uint32_t cfg = 0x77u;
++        memcpy(gp<uint8_t>(a[1]), &cfg, 4);
++        *out = Sys::ok(0);
++      } else if (a[0] == 0 /*CSR_SYSCALL_CHECK*/) {
++        *out = Sys::ok(0);
++      } else {
++        *out = Sys::fail(d::EPERM_);
++      }
++#else
+       // Real XNU with SIP enabled: GET_ACTIVE_CONFIG (1) reports config=0 (all protections
+       // active); CHECK (0) and all other ops return EPERM.
+       if (a[0] == 1 /*CSR_SYSCALL_GET_ACTIVE_CONFIG*/ && a[1] && a[2] >= 4) {
+@@ -706,6 +719,7 @@ bool misc_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
+       } else {
+         *out = Sys::fail(d::EPERM_);  // all protections on
+       }
++#endif
+       return true;
+     case B_audit_session_self: {
+       shm::Hold change(audit_table()->changes);
 diff --git a/kernel/bsd_sysctl.cpp b/kernel/bsd_sysctl.cpp
 index 011d54f..ff536c9 100644
 --- a/kernel/bsd_sysctl.cpp
@@ -485,7 +517,7 @@ index 0000000..bae7bcb
 +
 +    .section .note.GNU-stack,"",@progbits
 diff --git a/kernel/gpu.cpp b/kernel/gpu.cpp
-index c6790a9..9f932ce 100644
+index c6790a9..e00e63b 100644
 --- a/kernel/gpu.cpp
 +++ b/kernel/gpu.cpp
 @@ -12,6 +12,9 @@
@@ -779,6 +811,28 @@ index c6790a9..9f932ce 100644
    close_plain();  // also called on execve without a fork
    new (&g_ram_lock) std::mutex();
    // Exec can also reach here without before_fork. Drop low slots before
+@@ -937,7 +1144,20 @@ int32_t method(uint32_t type, uint32_t selector, std::span<const uint64_t> in,
+   if (!g_present) return kIOReturnUnsupported;
+ 
+   if (type != kRgfxClient) {
+-    // The IOGPU base's device client.
++    // The IOGPU / Catalina IOAccelDevice2 (type 5) base's device client.
++#if defined(__x86_64__)
++    if (type == 5 /* kIOAccelDeviceClientType on macOS 10.15 Catalina */) {
++      if (selector == 9 /* set_client_name */) return 0;
++      if (selector == 2 /* get_config */ && struct_out_max > 0) {
++        struct_out.assign(static_cast<size_t>(struct_out_max), 0);
++        if (struct_out.size() >= kIOGPUConfigSharedMemory + 8)
++          memcpy(struct_out.data() + kIOGPUConfigSharedMemory, &g_record.region_size, 8);
++        return 0;
++      }
++      if (struct_out_max > 0) struct_out.assign(static_cast<size_t>(struct_out_max), 0);
++      return 0;
++    }
++#endif
+     if (!in.empty() || !out.empty() || !struct_in.empty()) return kIOReturnUnsupported;
+     if (selector == kIOGPUSelDeviceInfo && struct_out_max == kIOGPUDeviceInfoSize) {
+       // All zero: its u32 at 0x14 counts a table the base reads, and this device has none.
 diff --git a/kernel/gpu.h b/kernel/gpu.h
 index be09566..f609895 100644
 --- a/kernel/gpu.h
@@ -955,7 +1009,7 @@ index d060cb2..94cc845 100644
  }
  
 diff --git a/kernel/iokit.cpp b/kernel/iokit.cpp
-index e7631a0..6bef23b 100644
+index e7631a0..ef7947e 100644
 --- a/kernel/iokit.cpp
 +++ b/kernel/iokit.cpp
 @@ -1155,8 +1155,8 @@ void sync_display_timing() {
@@ -969,7 +1023,94 @@ index e7631a0..6bef23b 100644
            set_prop(*pa, "MaxHorizontalImageSize", make_num(w_cm, 32));
            set_prop(*pa, "MaxVerticalImageSize", make_num(h_cm, 32));
          }
-@@ -5865,6 +5865,10 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
+@@ -1415,21 +1415,72 @@ void load() {
+   path::resolve("/System/Library/Caches/idroid/registry.bin", true, hp);
+   int fd = open(hp, O_RDONLY | O_CLOEXEC);
+   if (fd < 0) {
+-    logf("ikernel: no IOKit registry at %s", hp);
+-    g_nodes.emplace_back();
+-    g_nodes[0].name = "Root";
+-    g_nodes[0].cls = "IORegistryEntry";
+-    g_nodes[0].planes = 3;
+-    return;
++    logf("ikernel: no IOKit registry at %s; synthesizing built-in Mac IOKit tree", hp);
++    auto mk_str = [](const char* s) { Value v; v.t = Value::kString; v.s = s; return v; };
++    auto mk_data = [](const char* s) {
++      Value v; v.t = Value::kData; v.s.assign(s, strlen(s) + 1); return v;
++    };
++    auto add = [&](int parent, const char* name, const char* cls, std::vector<std::string> chain,
++                   uint32_t planes, std::vector<DictEntry> props = {}) -> int {
++      Node n;
++      n.id = 0x100000100ull + g_nodes.size();
++      n.name = name;
++      n.cls = cls;
++      n.chain = std::move(chain);
++      n.planes = planes;
++      n.parent = parent;
++      n.props.t = Value::kDict;
++      n.props.dict = std::move(props);
++      int idx = static_cast<int>(g_nodes.size());
++      if (parent >= 0) g_nodes[parent].children.push_back(idx);
++      g_nodes.push_back(std::move(n));
++      return idx;
++    };
++    int root_idx = add(-1, "Root", "IORegistryEntry", {"IORegistryEntry", "OSObject"}, 7);
++    const char* model = identity::get().machine[0] ? identity::get().machine : "MacBookPro16,1";
++    const char* board = identity::get().board[0] ? identity::get().board : "Mac-E1008331FDC96864";
++    int pe = add(root_idx, model, "AppleARMPE",
++                 {"AppleACPIPlatformExpert", "AppleARMPE", "IOPlatformExpertDevice",
++                  "IOPlatformExpert", "IOService", "IORegistryEntry", "OSObject"},
++                 3,
++                 {{"model", mk_data(model)},
++                  {"board-id", mk_data(board)},
++                  {"IOPlatformUUID", mk_str("4A7B2C1D-8E9F-4A1B-9C2D-3E4F5A6B7C8D")},
++                  {"IOPlatformSerialNumber", mk_str("C02GHOST0001")},
++                  {"serial-number", mk_data("C02GHOST0001")}});
++    int res = add(pe, "IOResources", "IOResources",
++                  {"IOResources", "IOService", "IORegistryEntry", "OSObject"}, 1);
++    add(res, "IOHIDSystem", "IOHIDSystem",
++        {"IOHIDSystem", "IOService", "IORegistryEntry", "OSObject"}, 1,
++        {{"IOClass", mk_str("IOHIDSystem")}});
++    add(res, "IODisplayWrangler", "IODisplayWrangler",
++        {"IODisplayWrangler", "IOService", "IORegistryEntry", "OSObject"}, 1,
++        {{"IOClass", mk_str("IODisplayWrangler")}});
++    add(res, "IOSurfaceRoot", "IOSurfaceRoot",
++        {"IOSurfaceRoot", "IOService", "IORegistryEntry", "OSObject"}, 1,
++        {{"IOClass", mk_str("IOSurfaceRoot")},
++         {"IONameMatched", mk_str("IOSurfaceRoot")}});
++    int pwr = add(root_idx, "IOPowerConnection", "IOPowerConnection",
++                  {"IOPowerConnection", "IOService", "IORegistryEntry", "OSObject"}, 5);
++    add(pwr, "IOPMrootDomain", "IOPMrootDomain",
++        {"IOPMrootDomain", "IOService", "IORegistryEntry", "OSObject"}, 5,
++        {{"IOClass", mk_str("IOPMrootDomain")}});
++    add(pe, "disp0", "IOMobileFramebufferShim",
++        {"IOMobileFramebufferShim", "IOMobileFramebuffer", "IOFramebuffer",
++         "IOService", "IORegistryEntry", "OSObject"},
++        1,
++        {{"IOClass", mk_str("IOMobileFramebufferShim")},
++         {"IOFBDependentID", mk_str("disp0")}});
++  } else {
++    std::vector<uint8_t> buf;
++    uint8_t tmp[65536];
++    ssize_t r;
++    while ((r = read(fd, tmp, sizeof tmp)) > 0) buf.insert(buf.end(), tmp, tmp + r);
++    close(fd);
++    Value root;
++    if (!BinParser(buf.data(), buf.size()).parse(&root)) fatal("IOKit registry: bad file");
++    add_node(root, -1);
+   }
+-  std::vector<uint8_t> buf;
+-  uint8_t tmp[65536];
+-  ssize_t r;
+-  while ((r = read(fd, tmp, sizeof tmp)) > 0) buf.insert(buf.end(), tmp, tmp + r);
+-  close(fd);
+-  Value root;
+-  if (!BinParser(buf.data(), buf.size()).parse(&root)) fatal("IOKit registry: bad file");
+-  add_node(root, -1);
+   // MobileGestalt reads the backing scale from IODeviceTree:/chosen (fwprep/registry.go).
+   if (identity::display_scale() != 3) {
+     for (auto& n : g_nodes) {
+@@ -5865,6 +5916,10 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
            const uint32_t ppi = kPanelPpi ? kPanelPpi : 227;
            float area_in[2] = {static_cast<float>(kPanelHeight) / ppi,
                                static_cast<float>(kPanelWidth) / ppi};
