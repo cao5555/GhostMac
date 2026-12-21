@@ -1,0 +1,20 @@
+# GhostMac Device-Tree Profile: MacBook Pro 14-inch (M1 Pro)
+name = "mbp14-m1-pro"
+description = "MacBook Pro 14-inch Liquid Retina XDR with Apple M1 Pro"
+
+[identity]
+model = "MacBookPro18,3"
+cpu_brand = "Apple M1 Pro"
+board = "J314sAP"
+target_type = "J314s"
+hostname = "MacBook-Pro"
+serial = "C02M1PROGHST"
+
+[display]
+width = 3024
+height = 1964
+ppi = 254
+refresh_hz = 60
+touch_rotate = 0
+dynamic_island = "off"
+window_title = "GhostMac — MacBook Pro 14 (M1 Pro)"

@@ -23,6 +23,7 @@ final class CreateVMFormState: ObservableObject {
     @Published var panelHeight = IdentityPreset.all[0].height
     @Published var panelPPI = IdentityPreset.all[0].ppi
     @Published var dynamicIsland = IdentityPreset.all[0].dynamicIsland
+    @Published var gpuOptimization: GPUOptimizationProfile = .auto
 
     @Published var memoryGB: Double = 8
     @Published var diskGB: Double = 32
@@ -138,6 +139,11 @@ struct CreateVMSheet: View {
                             Text(mode.label).tag(mode)
                         }
                     }
+                    Picker("GPU Optimization", selection: $form.gpuOptimization) {
+                        ForEach(GPUOptimizationProfile.allCases) { opt in
+                            Text(opt.label).tag(opt)
+                        }
+                    }
                 }
 
                 Section("Disk Image / IPSW Source") {
@@ -228,6 +234,7 @@ struct CreateVMSheet: View {
                         panelHeight: form.panelHeight,
                         panelPPI: form.panelPPI,
                         dynamicIsland: form.dynamicIsland,
+                        gpuOptimization: form.gpuOptimization,
                         diskImagePath: form.localImagePath
                     )
                     store.addVM(vm)

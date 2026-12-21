@@ -256,6 +256,13 @@ final class EmbeddedMetalNSView: NSView {
     private var prevMods: NSEvent.ModifierFlags = []
     private var hiddenHostCursor = false
 
+    /// Control+Option+G toggles mouse capture between Guest VM and Host macOS.
+    var isMouseCaptured = true
+    /// On touch-enabled MacBooks, suppress guest pointer rendering until mouse/trackpad is used.
+    var suppressCursorUntilPointer = false
+    private var hasSeenPointerActivity = false
+    var onMouseCaptureChanged: ((Bool) -> Void)?
+
     var link: EmbeddedPanelLink?
 
     override init(frame: NSRect) {
@@ -356,7 +363,7 @@ final class EmbeddedMetalNSView: NSView {
             enc.setRenderPipelineState(bgPipe)
             enc.setFragmentTexture(t, index: 0)
             enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
-            if cv, let c = ct {
+            if cv && (!suppressCursorUntilPointer || hasSeenPointerActivity), let c = ct {
                 var u = cr
                 enc.setRenderPipelineState(curPipe)
                 enc.setVertexBytes(&u, length: MemoryLayout<SIMD4<Float>>.size, index: 0)
@@ -370,29 +377,65 @@ final class EmbeddedMetalNSView: NSView {
     }
 
     private func sendPtr(_ e: NSEvent) {
+        guard isMouseCaptured else { return }
+        if suppressCursorUntilPointer && !hasSeenPointerActivity {
+            hasSeenPointerActivity = true
+        }
         let pt = convert(e.locationInWindow, from: nil)
         let nx = max(0, min(1, Float(pt.x) / max(1, Float(bounds.width))))
         let ny = max(0, min(1, 1 - Float(pt.y) / max(1, Float(bounds.height))))
         link?.sendPointer(buttons: buttons, x: nx, y: ny)
     }
 
-    override func mouseEntered(with e: NSEvent) { if !hiddenHostCursor { NSCursor.hide(); hiddenHostCursor = true }; sendPtr(e) }
+    func toggleMouseCapture() {
+        isMouseCaptured.toggle()
+        if isMouseCaptured {
+            if !hiddenHostCursor { NSCursor.hide(); hiddenHostCursor = true }
+        } else {
+            if hiddenHostCursor { NSCursor.unhide(); hiddenHostCursor = false }
+        }
+        onMouseCaptureChanged?(isMouseCaptured)
+    }
+
+    override func mouseEntered(with e: NSEvent) {
+        if isMouseCaptured && (!suppressCursorUntilPointer || hasSeenPointerActivity) {
+            if !hiddenHostCursor { NSCursor.hide(); hiddenHostCursor = true }
+            sendPtr(e)
+        }
+    }
     override func mouseExited(with e: NSEvent) { if hiddenHostCursor { NSCursor.unhide(); hiddenHostCursor = false } }
-    override func mouseMoved(with e: NSEvent) { sendPtr(e) }
+    override func mouseMoved(with e: NSEvent) {
+        if isMouseCaptured && !hiddenHostCursor { NSCursor.hide(); hiddenHostCursor = true }
+        sendPtr(e)
+    }
     override func mouseDragged(with e: NSEvent) { sendPtr(e) }
     override func rightMouseDragged(with e: NSEvent) { sendPtr(e) }
     override func otherMouseDragged(with e: NSEvent) { sendPtr(e) }
-    override func mouseDown(with e: NSEvent) { window?.makeFirstResponder(self); buttons |= 1; sendPtr(e) }
+    override func mouseDown(with e: NSEvent) {
+        window?.makeFirstResponder(self)
+        if !isMouseCaptured { return }
+        buttons |= 1; sendPtr(e)
+    }
     override func mouseUp(with e: NSEvent) { buttons &= ~1; sendPtr(e) }
-    override func rightMouseDown(with e: NSEvent) { buttons |= 2; sendPtr(e) }
+    override func rightMouseDown(with e: NSEvent) { if !isMouseCaptured { return }; buttons |= 2; sendPtr(e) }
     override func rightMouseUp(with e: NSEvent) { buttons &= ~2; sendPtr(e) }
-    override func otherMouseDown(with e: NSEvent) { buttons |= 4; sendPtr(e) }
+    override func otherMouseDown(with e: NSEvent) { if !isMouseCaptured { return }; buttons |= 4; sendPtr(e) }
     override func otherMouseUp(with e: NSEvent) { buttons &= ~4; sendPtr(e) }
     override func scrollWheel(with e: NSEvent) {
+        guard isMouseCaptured else { return }
+        if suppressCursorUntilPointer && !hasSeenPointerActivity { hasSeenPointerActivity = true }
         let sc: Float = e.hasPreciseScrollingDeltas ? 0.5 : 8.0
         link?.sendScroll(dx: Float(e.scrollingDeltaX) * sc, dy: Float(e.scrollingDeltaY) * sc)
     }
-    override func keyDown(with e: NSEvent) { if let u = appKeyCodeToHID[e.keyCode] { link?.sendKey(usage: u, down: true) } }
+    override func keyDown(with e: NSEvent) {
+        // Control + Option + G (keyCode 0x05): toggle Host <-> Guest mouse capture
+        let mods = e.modifierFlags.intersection([.control, .option, .command, .shift])
+        if e.keyCode == 0x05 && mods == [.control, .option] {
+            toggleMouseCapture()
+            return
+        }
+        if let u = appKeyCodeToHID[e.keyCode] { link?.sendKey(usage: u, down: true) }
+    }
     override func keyUp(with e: NSEvent) { if let u = appKeyCodeToHID[e.keyCode] { link?.sendKey(usage: u, down: false) } }
     override func flagsChanged(with e: NSEvent) {
         let cur = e.modifierFlags
@@ -407,9 +450,13 @@ struct MetalViewportRepresentable: NSViewRepresentable {
     let host: String
     let port: UInt16
     let shmPath: String
+    var suppressCursorUntilPointer: Bool = false
+    var onMouseCaptureChanged: ((Bool) -> Void)? = nil
 
     func makeNSView(context: Context) -> EmbeddedMetalNSView {
         let view = EmbeddedMetalNSView(frame: .zero)
+        view.suppressCursorUntilPointer = suppressCursorUntilPointer
+        view.onMouseCaptureChanged = onMouseCaptureChanged
         let link = EmbeddedPanelLink(host: host, port: port, shmPath: shmPath)
         view.link = link
         link.onFrame = { [weak view] p, w, h in view?.pushFrame(p, w, h) }
@@ -419,7 +466,9 @@ struct MetalViewportRepresentable: NSViewRepresentable {
         return view
     }
 
-    func updateNSView(_ nsView: EmbeddedMetalNSView, context: Context) {}
+    func updateNSView(_ nsView: EmbeddedMetalNSView, context: Context) {
+        nsView.suppressCursorUntilPointer = suppressCursorUntilPointer
+    }
 
     static func dismantleNSView(_ nsView: EmbeddedMetalNSView, coordinator: ()) {
         nsView.link?.stop()

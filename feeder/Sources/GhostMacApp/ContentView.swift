@@ -5,6 +5,8 @@ final class ContentUIState: ObservableObject {
     @Published var showingCreateSheet = false
     @Published var editingVM: GhostVMConfig? = nil
     @Published var showingAppPrefs = false
+    @Published var isMouseCaptured = true
+    let detachedController = DetachedVMWindowController()
 }
 
 struct ContentView: View {
@@ -27,11 +29,20 @@ struct ContentView: View {
         .sheet(isPresented: $ui.showingAppPrefs) {
             AppStartupPrefsSheet().environmentObject(store)
         }
+        .sheet(isPresented: $store.showMouseShortcutTip) {
+            MouseShortcutTipSheet().environmentObject(store)
+        }
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
                 if let vm = store.selectedVM {
                     let st = store.state(for: vm.id)
                     if st == .running {
+                        Button {
+                            ui.detachedController.openWindow(for: vm, store: store)
+                        } label: {
+                            Label("New Display Window", systemImage: "macwindow.badge.plus")
+                        }
+                        .help("Open VM display in a separate fullscreen-capable window")
                         Button {
                             store.restartVM(vm)
                         } label: {
@@ -105,6 +116,9 @@ struct ContentView: View {
                         Button("Settings (Memory & Identity)…") {
                             ui.editingVM = vm
                         }
+                        Button("Export VM Logs…") {
+                            store.exportLogs(for: vm)
+                        }
                         Divider()
                         Button("Delete VM", role: .destructive) {
                             store.deleteVM(vm)
@@ -139,15 +153,31 @@ struct ContentView: View {
         if let vm = store.selectedVM {
             let st = store.state(for: vm.id)
             if st == .running {
-                ZStack(alignment: .topTrailing) {
+                ZStack(alignment: .top) {
                     MetalViewportRepresentable(
                         host: "127.0.0.1",
                         port: UInt16(vm.panelPort),
-                        shmPath: "\(store.workspaceRoot)/tmp/mactouch-gpu-surface-ram.bin"
+                        shmPath: "\(store.workspaceRoot)/tmp/mactouch-gpu-surface-ram.bin",
+                        suppressCursorUntilPointer: store.shouldSuppressCursorUntilPointer,
+                        onMouseCaptureChanged: { captured in
+                            DispatchQueue.main.async {
+                                ui.isMouseCaptured = captured
+                            }
+                        }
                     )
                     .aspectRatio(CGFloat(vm.panelWidth) / CGFloat(max(1, vm.panelHeight)), contentMode: .fit)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .background(Color.black)
+
+                    if !ui.isMouseCaptured {
+                        Text("Host Mouse Active — Press ⌃⌥G to return control to Guest VM")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 6)
+                            .background(Capsule().fill(.ultraThinMaterial).overlay(Capsule().fill(Color.black.opacity(0.45))))
+                            .padding(.top, 10)
+                    }
                 }
             } else {
                 vmOverviewCard(vm: vm, state: st)
@@ -296,12 +326,66 @@ struct AppStartupPrefsSheet: View {
                         }
                     }
                 }
+                Section("Touch MacBook & Cursor Behavior") {
+                    Toggle("Hide guest cursor on Touch MacBook until mouse/trackpad is used", isOn: $store.preferences.hideCursorUntilPointerOnTouchMac)
+                    Text("Detected Host: \(store.hostModel.isEmpty ? "Unknown" : store.hostModel) • \(store.hostGPUName) • Touch MacBook: \(store.isHostTouchMacBook ? "Yes" : "No")")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Toggle("Hide ⌃⌥G mouse-switch tip on VM launch", isOn: $store.preferences.hideMouseShortcutTip)
+                }
+                Section("Diagnostics & Logs") {
+                    Button {
+                        store.exportLogs(for: nil)
+                    } label: {
+                        Label("Export All VM Logs (.tar.gz)…", systemImage: "square.and.arrow.up")
+                    }
+                }
                 Section("Workspace") {
                     TextField("GhostMac Workspace Directory", text: $store.preferences.workspaceRoot)
                 }
             }
             .formStyle(.grouped)
         }
-        .frame(width: 480, height: 300)
+        .frame(width: 520, height: 460)
+    }
+}
+
+final class ShortcutTipState: ObservableObject {
+    @Published var dontShowAgain = false
+}
+
+struct MouseShortcutTipSheet: View {
+    @EnvironmentObject var store: VMStore
+    @Environment(\.dismiss) var dismiss
+    @StateObject private var tip = ShortcutTipState()
+
+    var body: some View {
+        VStack(spacing: 18) {
+            Image(systemName: "cursorarrow.click.2")
+                .font(.system(size: 44))
+                .foregroundStyle(.blue)
+            Text("Host ↔ Guest Mouse Switching")
+                .font(.title2.bold())
+            Text("Press  ⌃ ⌥ G  (Control + Option + G) at any time to switch mouse control between the guest VM and your host Mac.")
+                .font(.body)
+                .multilineTextAlignment(.center)
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: 380)
+
+            Toggle("Don't show this tip again", isOn: $tip.dontShowAgain)
+                .padding(.top, 4)
+
+            Button("Got It") {
+                if tip.dontShowAgain {
+                    store.preferences.hideMouseShortcutTip = true
+                    store.savePreferences()
+                }
+                dismiss()
+            }
+            .buttonStyle(.borderedProminent)
+            .keyboardShortcut(.defaultAction)
+        }
+        .padding(28)
+        .frame(width: 440)
     }
 }

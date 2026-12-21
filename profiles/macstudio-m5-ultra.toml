@@ -1,0 +1,20 @@
+# GhostMac Device-Tree Profile: Mac Studio (M5 Ultra)
+name = "macstudio-m5-ultra"
+description = "Mac Studio with Apple M5 Ultra (4K 16:9)"
+
+[identity]
+model = "Mac17,14"
+cpu_brand = "Apple M5 Ultra"
+board = "J675dAP"
+target_type = "J675d"
+hostname = "Mac-Studio"
+serial = "C02M5ULTGHST"
+
+[display]
+width = 3840
+height = 2160
+ppi = 218
+refresh_hz = 60
+touch_rotate = 0
+dynamic_island = "off"
+window_title = "GhostMac — Mac Studio (M5 Ultra)"

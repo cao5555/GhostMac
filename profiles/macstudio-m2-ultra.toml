@@ -1,0 +1,20 @@
+# GhostMac Device-Tree Profile: Mac Studio (M2 Ultra)
+name = "macstudio-m2-ultra"
+description = "Mac Studio with Apple M2 Ultra (4K 16:9)"
+
+[identity]
+model = "Mac14,14"
+cpu_brand = "Apple M2 Ultra"
+board = "J475dAP"
+target_type = "J475d"
+hostname = "Mac-Studio"
+serial = "C02M2ULTGHST"
+
+[display]
+width = 3840
+height = 2160
+ppi = 218
+refresh_hz = 60
+touch_rotate = 0
+dynamic_island = "off"
+window_title = "GhostMac — Mac Studio (M2 Ultra)"

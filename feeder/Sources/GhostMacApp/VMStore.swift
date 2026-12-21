@@ -1,7 +1,10 @@
+import AppKit
 import Foundation
+import Metal
 import SwiftUI
+import UniformTypeIdentifiers
 
-/// Central VM Library, Startup Preferences & Lifecycle Controller for GhostMac.app.
+/// Central VM Library, Startup Preferences, Host Hardware Detection, Log Exporter & Lifecycle Controller.
 @MainActor
 final class VMStore: ObservableObject {
     @Published var vms: [GhostVMConfig] = []
@@ -10,6 +13,11 @@ final class VMStore: ObservableObject {
     @Published var preferences: AppPreferences = AppPreferences()
     @Published var lastError: String? = nil
     @Published var statusLog: String = "Ready"
+    @Published var showMouseShortcutTip: Bool = false
+    @Published var hostModel: String = ""
+    @Published var hostGPUName: String = ""
+    @Published var isHostTouchMacBook: Bool = false
+    @Published var isHostM5Pro: Bool = false
 
     private let appSupportDir: URL
     private let vmsFileURL: URL
@@ -23,9 +31,34 @@ final class VMStore: ObservableObject {
         try? FileManager.default.createDirectory(at: appSupportDir, withIntermediateDirectories: true)
 
         load()
+        detectHostHardware()
         detectWorkspaceIfNeeded()
         applyStartupSelection()
         refreshRunningState()
+    }
+
+    private func detectHostHardware() {
+        hostModel = Self.sysctlString("hw.model")
+        hostGPUName = MTLCreateSystemDefaultDevice()?.name ?? "Apple Silicon"
+        let cpuCount = ProcessInfo.processInfo.processorCount
+        isHostM5Pro = hostGPUName.localizedCaseInsensitiveContains("M5 Pro") || (hostGPUName.contains("M5") && cpuCount == 15)
+        // Touch MacBook detection: Mac17,11 / Mac17,12 or built-in AppleMultitouchTouchscreen HID service
+        let touchModels: Set<String> = ["Mac17,11", "Mac17,12"]
+        let hasTouchHID = Self.runShell("ioreg -r -c AppleMultitouchDevice -l 2>/dev/null | grep -qiE 'Touchscreen|Touch Display'") == 0
+        isHostTouchMacBook = touchModels.contains(hostModel) || hasTouchHID
+    }
+
+    nonisolated private static func sysctlString(_ key: String) -> String {
+        var size: size_t = 0
+        sysctlbyname(key, nil, &size, nil, 0)
+        guard size > 0 else { return "" }
+        var buf = [CChar](repeating: 0, count: size)
+        sysctlbyname(key, &buf, &size, nil, 0)
+        return String(cString: buf)
+    }
+
+    var shouldSuppressCursorUntilPointer: Bool {
+        preferences.hideCursorUntilPointerOnTouchMac && isHostTouchMacBook
     }
 
     var workspaceRoot: String {
@@ -97,10 +130,14 @@ final class VMStore: ObservableObject {
         lastError = nil
         runStates[vm.id] = .starting
         statusLog = "Starting \(vm.name) (\(vm.model), \(vm.memoryGB) GB RAM)…"
+        if !preferences.hideMouseShortcutTip {
+            showMouseShortcutTip = true
+        }
 
         let root = workspaceRoot
+        let hostIsM5Pro = isHostM5Pro
         Task.detached { [weak self] in
-            let (ok, errText) = Self.launchStack(root: root, vm: vm)
+            let (ok, errText) = Self.launchStack(root: root, vm: vm, hostIsM5Pro: hostIsM5Pro)
             await MainActor.run {
                 guard let self else { return }
                 if ok {
@@ -111,6 +148,54 @@ final class VMStore: ObservableObject {
                     self.lastError = errText ?? "Failed to start \(vm.name). Check logs/ghostmac-app-launch.log"
                     self.statusLog = "Start failed"
                 }
+            }
+        }
+    }
+
+    // MARK: - Log Export (Single VM or All VMs)
+
+    func exportLogs(for vm: GhostVMConfig?) {
+        let panel = NSSavePanel()
+        let fmt = DateFormatter()
+        fmt.dateFormat = "yyyyMMdd-HHmmss"
+        let stamp = fmt.string(from: Date())
+        let slug = vm?.name.replacingOccurrences(of: " ", with: "-").replacingOccurrences(of: "\"", with: "") ?? "all-vms"
+        panel.nameFieldStringValue = "ghostmac-logs-\(slug)-\(stamp).tar.gz"
+        panel.allowedContentTypes = [.gzip]
+        guard panel.runModal() == .OK, let dstURL = panel.url else { return }
+
+        let root = workspaceRoot
+        let vmsSnapshot = vm != nil ? [vm!] : vms
+        statusLog = "Exporting logs…"
+
+        Task.detached { [weak self] in
+            let staging = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("ghostmac-log-export-\(UUID().uuidString)")
+            try? FileManager.default.createDirectory(at: staging, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: staging) }
+
+            // 1. Export sanitized VM config metadata (no keys/secrets)
+            if let data = try? JSONEncoder().encode(vmsSnapshot) {
+                try? data.write(to: staging.appendingPathComponent("vm-configs.json"))
+            }
+
+            // 2. Copy host runtime logs
+            let logsDir = URL(fileURLWithPath: "\(root)/logs")
+            if let files = try? FileManager.default.contentsOfDirectory(at: logsDir, includingPropertiesForKeys: nil) {
+                for f in files where f.pathExtension == "log" {
+                    try? FileManager.default.copyItem(at: f, to: staging.appendingPathComponent(f.lastPathComponent))
+                }
+            }
+
+            // 3. Pull guest ikernel-launchd.log if Debian VM is reachable
+            let key = "\(root)/tmp/debian_id_ed25519"
+            if FileManager.default.fileExists(atPath: key) {
+                _ = Self.runShell("ssh -i \"\(key)\" -p 2223 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=2 root@127.0.0.1 'cat /tmp/ikernel-launchd.log' > \"\(staging.path)/guest-ikernel-launchd.log\" 2>/dev/null || true")
+            }
+
+            let rc = Self.runShell("tar -czf \"\(dstURL.path)\" -C \"\(staging.path)\" .")
+            await MainActor.run {
+                guard let self else { return }
+                self.statusLog = (rc == 0) ? "Exported logs to \(dstURL.lastPathComponent)" : "Log export failed"
             }
         }
     }
@@ -255,7 +340,7 @@ final class VMStore: ObservableObject {
         }
     }
 
-    nonisolated private static func launchStack(root: String, vm: GhostVMConfig) -> (Bool, String?) {
+    nonisolated private static func launchStack(root: String, vm: GhostVMConfig, hostIsM5Pro: Bool) -> (Bool, String?) {
         let tmpDir = "\(root)/tmp"
         let logFile = "\(root)/logs/ghostmac-app-launch.log"
         try? FileManager.default.createDirectory(atPath: tmpDir, withIntermediateDirectories: true)
@@ -289,8 +374,14 @@ final class VMStore: ObservableObject {
             return (false, "Failed to write profile: \(error.localizedDescription)")
         }
 
+        let useM5ProOpt = (vm.gpuOptimization == .m5Pro15c16g) || (vm.gpuOptimization == .auto && hostIsM5Pro)
+        let gpuOptEnv = useM5ProOpt
+            ? "export GHOSTMAC_GPU_OPT_PROFILE=m5-pro-15c16g REIMS_VGPU_CMD_THREADS=4 REIMS_VGPU_GPU_CORES=16 REIMS_VGPU_PREFER_SHARED_HEAP=1"
+            : "export GHOSTMAC_GPU_OPT_PROFILE=standard"
+
         let cmd = """
         export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+        \(gpuOptEnv)
         "\(root)/scripts/start-ikernel-stack.sh" --no-tablet --profile "\(profilePath)" > "\(logFile)" 2>&1
         """
         let rc = runShell(cmd)

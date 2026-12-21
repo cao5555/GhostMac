@@ -82,6 +82,19 @@ struct VMSettingsSheet: View {
                             Text(m.label).tag(m)
                         }
                     }
+                    Picker("GPU Optimization", selection: $editor.vm.gpuOptimization) {
+                        ForEach(GPUOptimizationProfile.allCases) { g in
+                            Text(g.label).tag(g)
+                        }
+                    }
+                }
+
+                Section("Diagnostics") {
+                    Button {
+                        store.exportLogs(for: editor.vm)
+                    } label: {
+                        Label("Export Logs for This VM (.tar.gz)…", systemImage: "square.and.arrow.up")
+                    }
                 }
 
                 Section("App Startup Preference") {

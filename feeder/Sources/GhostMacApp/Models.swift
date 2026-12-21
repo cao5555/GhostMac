@@ -1,6 +1,6 @@
 import Foundation
 
-// MARK: - VM Profile & Identity Models
+// MARK: - VM Profile, Identity & GPU Optimization Models
 
 enum DynamicIslandMode: String, Codable, CaseIterable, Identifiable {
     case native = "native"
@@ -12,6 +12,20 @@ enum DynamicIslandMode: String, Codable, CaseIterable, Identifiable {
         case .native: return "Native (Follow Model)"
         case .always: return "Always On"
         case .off: return "Off"
+        }
+    }
+}
+
+enum GPUOptimizationProfile: String, Codable, CaseIterable, Identifiable {
+    case auto = "auto"
+    case standard = "standard"
+    case m5Pro15c16g = "m5-pro-15c16g"
+    var id: String { rawValue }
+    var label: String {
+        switch self {
+        case .auto: return "Auto (Detect Host Apple Silicon)"
+        case .standard: return "Standard Apple Silicon Metal"
+        case .m5Pro15c16g: return "Apple M5 Pro (15C CPU + 16C GPU Reserved)"
         }
     }
 }
@@ -62,6 +76,39 @@ struct IdentityPreset: Identifiable, Hashable {
             hostname: "Mac",
             width: 2560, height: 1708, ppi: 400,
             dynamicIsland: .native
+        ),
+        IdentityPreset(
+            id: "macstudio-m5-ultra",
+            displayName: "Mac Studio (M5 Ultra)",
+            model: "Mac17,14",
+            cpuBrand: "Apple M5 Ultra",
+            board: "J675dAP",
+            targetType: "J675d",
+            hostname: "Mac-Studio",
+            width: 3840, height: 2160, ppi: 218,
+            dynamicIsland: .off
+        ),
+        IdentityPreset(
+            id: "mbp14-m1-pro",
+            displayName: "MacBook Pro 14\" (M1 Pro)",
+            model: "MacBookPro18,3",
+            cpuBrand: "Apple M1 Pro",
+            board: "J314sAP",
+            targetType: "J314s",
+            hostname: "MacBook-Pro",
+            width: 3024, height: 1964, ppi: 254,
+            dynamicIsland: .off
+        ),
+        IdentityPreset(
+            id: "macstudio-m2-ultra",
+            displayName: "Mac Studio (M2 Ultra)",
+            model: "Mac14,14",
+            cpuBrand: "Apple M2 Ultra",
+            board: "J475dAP",
+            targetType: "J475d",
+            hostname: "Mac-Studio",
+            width: 3840, height: 2160, ppi: 218,
+            dynamicIsland: .off
         ),
         IdentityPreset(
             id: "mba13-notchless",
@@ -115,18 +162,39 @@ struct MacOSReleaseOption: Identifiable, Hashable {
             cnMirrorURL: "https://updates-http.cdn-apple.com/2026FallSeed/fullrestores/082-00001/UniversalMac_27.3_26C5047e_Restore.ipsw"
         ),
         MacOSReleaseOption(
-            id: "macos-15.3",
+            id: "macos-26.2-tahoe",
+            title: "macOS 26.2 (Tahoe)",
+            build: "25C56",
+            globalURL: "https://updates.cdn-apple.com/2025WinterFCS/fullrestores/082-26200/UniversalMac_26.2_25C56_Restore.ipsw",
+            cnMirrorURL: "https://updates-http.cdn-apple.com/2025WinterFCS/fullrestores/082-26200/UniversalMac_26.2_25C56_Restore.ipsw"
+        ),
+        MacOSReleaseOption(
+            id: "macos-15.3-sequoia",
             title: "macOS 15.3 (Sequoia)",
             build: "24D60",
             globalURL: "https://updates.cdn-apple.com/2025WinterFCS/fullrestores/072-49068/6B2316F0-39C3-4E53-9C86-6D4D880E9144/UniversalMac_15.3_24D60_Restore.ipsw",
             cnMirrorURL: "https://updates-http.cdn-apple.com/2025WinterFCS/fullrestores/072-49068/6B2316F0-39C3-4E53-9C86-6D4D880E9144/UniversalMac_15.3_24D60_Restore.ipsw"
         ),
         MacOSReleaseOption(
-            id: "macos-14.7",
+            id: "macos-14.7-sonoma",
             title: "macOS 14.7 (Sonoma)",
             build: "23H124",
             globalURL: "https://updates.cdn-apple.com/2024SummerFCS/fullrestores/062-78428/99F3D295-7277-4090-AB7D-90C6A6008074/UniversalMac_14.7_23H124_Restore.ipsw",
             cnMirrorURL: "https://updates-http.cdn-apple.com/2024SummerFCS/fullrestores/062-78428/99F3D295-7277-4090-AB7D-90C6A6008074/UniversalMac_14.7_23H124_Restore.ipsw"
+        ),
+        MacOSReleaseOption(
+            id: "macos-12.7.6-monterey",
+            title: "macOS 12.7.6 (Monterey)",
+            build: "21H1320",
+            globalURL: "https://updates.cdn-apple.com/2024SummerFCS/fullrestores/062-21899/626F8B1A-8E5D-4B54-A769-88B2E0D4B633/UniversalMac_12.7.6_21H1320_Restore.ipsw",
+            cnMirrorURL: "https://updates-http.cdn-apple.com/2024SummerFCS/fullrestores/062-21899/626F8B1A-8E5D-4B54-A769-88B2E0D4B633/UniversalMac_12.7.6_21H1320_Restore.ipsw"
+        ),
+        MacOSReleaseOption(
+            id: "macos-11.7.10-bigsur",
+            title: "macOS 11.7.10 (Big Sur)",
+            build: "20G1427",
+            globalURL: "https://updates.cdn-apple.com/2023FallFCS/fullrestores/042-45246/7C4F8D1B-49A1-4430-B5C1-98F5D4E8E02C/UniversalMac_11.7.10_20G1427_Restore.ipsw",
+            cnMirrorURL: "https://updates-http.cdn-apple.com/2023FallFCS/fullrestores/042-45246/7C4F8D1B-49A1-4430-B5C1-98F5D4E8E02C/UniversalMac_11.7.10_20G1427_Restore.ipsw"
         )
     ]
 }
@@ -149,6 +217,7 @@ struct GhostVMConfig: Identifiable, Codable, Hashable {
     var panelHeight: Int
     var panelPPI: Int
     var dynamicIsland: DynamicIslandMode
+    var gpuOptimization: GPUOptimizationProfile = .auto
     var diskImagePath: String
     var panelPort: Int = 27042
     var createdAt: Date = Date()
@@ -171,6 +240,7 @@ struct GhostVMConfig: Identifiable, Codable, Hashable {
             panelHeight: 1708,
             panelPPI: 400,
             dynamicIsland: .native,
+            gpuOptimization: .auto,
             diskImagePath: diskPath
         )
     }
@@ -181,4 +251,6 @@ struct AppPreferences: Codable {
     var startupVMId: UUID? = nil
     var lastOpenedVMId: UUID? = nil
     var workspaceRoot: String = ""
+    var hideMouseShortcutTip: Bool = false
+    var hideCursorUntilPointerOnTouchMac: Bool = true
 }
