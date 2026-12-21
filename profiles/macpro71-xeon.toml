@@ -1,0 +1,23 @@
+# GhostMac Intel x86_64 Device-Tree Profile: Mac Pro (2019, 28-Core Intel Xeon W)
+# For macOS 10.15 Catalina / 10.14 Mojave under ikernel-linux-x86_64 + Apple Linux Rosetta 2
+
+[profile]
+id = "macpro71-xeon"
+name = "Mac Pro (2019 Intel Xeon W)"
+description = "x86_64 MacPro7,1 workstation profile for macOS 10.15 Catalina via ikernel-linux-x86_64 + Rosetta 2"
+arch = "x86_64"
+
+[identity]
+model = "MacPro7,1"
+board = "Mac-27AD2F918AE68F61"
+cpu_brand = "Intel(R) Xeon(R) W-3275M CPU @ 2.50GHz"
+serial = "F5KMACPRO71X"
+memory_gb = 8
+
+[display]
+width = 2560
+height = 1440
+ppi = 110
+refresh_hz = 60
+dynamic_island = false
+touch_display = false

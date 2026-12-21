@@ -1,0 +1,23 @@
+# GhostMac Intel x86_64 Device-Tree Profile: MacBook Pro 16-inch (2019, Intel Core i9)
+# For macOS 10.15 Catalina / 10.14 Mojave under ikernel-linux-x86_64 + Apple Linux Rosetta 2
+
+[profile]
+id = "mbp16-catalina-i9"
+name = "MacBook Pro 16\" (2019 Intel Core i9)"
+description = "x86_64 MacBookPro16,1 for macOS 10.15 Catalina via ikernel-linux-x86_64 + Apple Linux Rosetta 2"
+arch = "x86_64"
+
+[identity]
+model = "MacBookPro16,1"
+board = "Mac-E1008331FDC96864"
+cpu_brand = "Intel(R) Core(TM) i9-9980HK CPU @ 2.40GHz"
+serial = "C02CATALINA9"
+memory_gb = 8
+
+[display]
+width = 3072
+height = 1920
+ppi = 226
+refresh_hz = 60
+dynamic_island = false
+touch_display = false
