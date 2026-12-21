@@ -668,16 +668,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private let panelPort: UInt16
     private let shmPath: String?
     private let titleText: String
+    private let panelWidth: Int
+    private let panelHeight: Int
 
-    init(panelHost: String, panelPort: UInt16, shmPath: String?, title: String) {
+    init(panelHost: String, panelPort: UInt16, shmPath: String?, title: String, panelWidth: Int, panelHeight: Int) {
         self.panelHost = panelHost
         self.panelPort = panelPort
         self.shmPath = shmPath
         self.titleText = title
+        self.panelWidth = panelWidth
+        self.panelHeight = panelHeight
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        let rect = NSRect(x: 0, y: 0, width: 1280, height: 854)
+        let winW = 1280.0
+        let winH = (winW * Double(panelHeight) / Double(max(1, panelWidth))).rounded()
+        let rect = NSRect(x: 0, y: 0, width: winW, height: winH)
         window = NSWindow(
             contentRect: rect,
             styleMask: [.titled, .closable, .miniaturizable, .resizable],
@@ -685,7 +691,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             defer: false
         )
         window.title = "\(titleText) — Connecting..."
-        window.contentAspectRatio = NSSize(width: 2560, height: 1708)
+        window.contentAspectRatio = NSSize(width: panelWidth, height: panelHeight)
         window.center()
         window.delegate = self
 
@@ -732,6 +738,8 @@ var panelHost = "127.0.0.1"
 var panelPort: UInt16 = 27042
 var shmPath: String? = ProcessInfo.processInfo.environment["MACTOUCH_GPU_SHM"]
 var titleText = "GhostMac (Mac17,11)"
+var panelWidth = 2560
+var panelHeight = 1708
 
 var idx = 1
 while idx < args.count {
@@ -744,6 +752,12 @@ while idx < args.count {
         shmPath = args[idx + 1]; idx += 2
     case "--title" where idx + 1 < args.count:
         titleText = args[idx + 1]; idx += 2
+    case "--panel-size" where idx + 1 < args.count:
+        let parts = args[idx + 1].split(separator: "x")
+        if parts.count == 2, let w = Int(parts[0]), let h = Int(parts[1]), w > 0, h > 0 {
+            panelWidth = w; panelHeight = h
+        }
+        idx += 2
     default:
         idx += 1
     }
@@ -751,6 +765,6 @@ while idx < args.count {
 
 let app = NSApplication.shared
 app.setActivationPolicy(.regular)
-let delegate = AppDelegate(panelHost: panelHost, panelPort: panelPort, shmPath: shmPath, title: titleText)
+let delegate = AppDelegate(panelHost: panelHost, panelPort: panelPort, shmPath: shmPath, title: titleText, panelWidth: panelWidth, panelHeight: panelHeight)
 app.delegate = delegate
 app.run()

@@ -1,0 +1,20 @@
+# GhostMac Device-Tree Profile: Touch-Enabled MacBook Pro 14-inch (Default)
+name = "mbp14-touch"
+description = "MacBook Pro 14-inch PROLED XDR with Dynamic Island & native Touch Display"
+
+[identity]
+model = "Mac17,11"
+cpu_brand = "Apple M5 Max"
+board = "J614AP"
+target_type = "J614"
+hostname = "Mac"
+serial = "C02MAC00IDRD"
+
+[display]
+width = 2560
+height = 1708
+ppi = 400
+refresh_hz = 60
+touch_rotate = 0
+dynamic_island = "native" # "native" | "always" | "off"
+window_title = "GhostMac — MacBook Pro 14 (Mac17,11)"

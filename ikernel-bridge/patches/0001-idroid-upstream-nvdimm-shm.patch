@@ -1,8 +1,25 @@
 diff --git a/kernel/bsd_sysctl.cpp b/kernel/bsd_sysctl.cpp
-index 011d54f..df1167a 100644
+index 011d54f..81794fd 100644
 --- a/kernel/bsd_sysctl.cpp
 +++ b/kernel/bsd_sysctl.cpp
-@@ -149,7 +149,7 @@ const Entry kEntries[] = {
+@@ -138,8 +138,14 @@ const Entry kEntries[] = {
+     {"kern.osbuildconfig", {0}, [] { return str("user"); }},
+     {"kern.dyld_flags", {0}, [] { return i64(0); }},
+     {"hw.osenvironment", {0}, [] { return str(""); }},
+-    {"hw.target", {0}, [] { return str(loader::is_macos() ? "J313AP" : identity::get().board); }},
+-    {"hw.jetsam_properties_product_type", {0}, [] { return str(loader::is_macos() ? "J313" : identity::get().target_type); }},
++    {"hw.target", {0}, [] {
++      if (const char* v = getenv("GHOSTMAC_BOARD"); v && *v) return str(v);
++      return str(loader::is_macos() ? "J313AP" : identity::get().board);
++    }},
++    {"hw.jetsam_properties_product_type", {0}, [] {
++      if (const char* v = getenv("GHOSTMAC_TARGET_TYPE"); v && *v) return str(v);
++      return str(loader::is_macos() ? "J313" : identity::get().target_type);
++    }},
+     {"hw.ephemeral_storage", {0}, [] { return i32(0); }},
+     {"hw.features.allows_security_research", {0}, [] { return i32(0); }},
+     {"security.mac.lockdown_mode_state", {0}, [] { return i32(0); }},
+@@ -149,7 +155,7 @@ const Entry kEntries[] = {
      {"kern.bootobjectspath", {0}, [] { return str(""); }},
      {"kern.memorystatus_level", {0}, [] { return i32(proc::memorystatus_level()); }},
      {"hw.machine", {6, 1}, [] { return str(loader::is_macos() ? "arm64" : identity::get().machine); }},
@@ -11,7 +28,7 @@ index 011d54f..df1167a 100644
      {"hw.ncpu", {6, 3}, [] { return i32(ncpu()); }},
      {"hw.byteorder", {6, 4}, [] { return i32(1234); }},
      {"hw.physmem", {6, 5}, [] { return i32(memsize() > 0x7fffffff ? 0x7fffffff : memsize()); }},
-@@ -173,8 +173,8 @@ const Entry kEntries[] = {
+@@ -173,8 +179,8 @@ const Entry kEntries[] = {
      {"hw.l2cachesize", {0}, [] { return i64(4194304); }},
      {"hw.tbfrequency", {0}, [] { return i64(commpage::kFrequency); }},
      {"hw.pagesize32", {0}, [] { return i64(16384); }},
@@ -22,13 +39,14 @@ index 011d54f..df1167a 100644
      {"hw.nperflevels", {0}, [] { return i32(cpu_topo::info().heterogeneous ? 2 : 1); }},
      {"hw.perflevel0.name", {0}, [] { return str("Performance"); }},
      {"hw.perflevel0.physicalcpu", {0}, [] { return i32(cpu_topo::info().p_cpus); }},
-@@ -250,7 +250,10 @@ const Entry kEntries[] = {
+@@ -250,7 +256,11 @@ const Entry kEntries[] = {
      {"vm.vm_page_free_target", {0}, [] { return i32(4000); }},
      {"vm.shared_region_pager_reclaimed", {0}, [] { return i32(0); }},
      {"vm.malloc_ranges", {0}, [] { return str("0x400000000:0x500000000 0x780000000:0xfc0000000"); }},
 -    {"machdep.cpu.brand_string", {0}, [] { return str(loader::is_macos() ? "Apple M1" : "Apple Silicon"); }},
 +    {"machdep.cpu.brand_string", {0}, [] {
 +      if (!loader::is_macos()) return str("Apple Silicon");
++      if (const char* v = getenv("GHOSTMAC_CPU_BRAND"); v && *v) return str(v);
 +      return str(strcmp(identity::get().machine, "Mac17,11") == 0 ? "Apple M5 Max" : "Apple M1");
 +    }},
      {"machdep.wake_abstime", {0}, [] { return i64(0); }},
@@ -421,6 +439,22 @@ index 58fe734..f21165f 100644
      uint32_t w = 0, h = 0;
      uint64_t hash = scan(&out, &w, &h);
      if (!hash || hash == sent_hash) continue;  // nothing to show, or the same picture again
+diff --git a/kernel/identity.cpp b/kernel/identity.cpp
+index d060cb2..ea08daa 100644
+--- a/kernel/identity.cpp
++++ b/kernel/identity.cpp
+@@ -62,6 +62,11 @@ const Identity& get() {
+     Identity phone;
+     g_id.panel_width = phone.panel_width, g_id.panel_height = phone.panel_height, g_id.panel_ppi = phone.panel_ppi;
+   }
++  // Optional GhostMac declarative profile overrides via environment variables.
++  if (const char* v = getenv("GHOSTMAC_MODEL"); v && *v) set(g_id.machine, sizeof g_id.machine, v);
++  if (const char* v = getenv("GHOSTMAC_BOARD"); v && *v) set(g_id.board, sizeof g_id.board, v);
++  if (const char* v = getenv("GHOSTMAC_TARGET_TYPE"); v && *v) set(g_id.target_type, sizeof g_id.target_type, v);
++  if (const char* v = getenv("GHOSTMAC_HOSTNAME"); v && *v) set(g_id.hostname, sizeof g_id.hostname, v);
+   return g_id;
+ }
+ 
 diff --git a/kernel/iokit.cpp b/kernel/iokit.cpp
 index e7631a0..6bef23b 100644
 --- a/kernel/iokit.cpp

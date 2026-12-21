@@ -1,0 +1,20 @@
+# GhostMac Device-Tree Profile: Classic Notchless MacBook Air 13-inch (16:10)
+name = "mba13-notchless"
+description = "Classic 13-inch MacBook Air (16:10 Retina, no notch/island)"
+
+[identity]
+model = "MacBookAir10,1"
+cpu_brand = "Apple M1"
+board = "J313AP"
+target_type = "J313"
+hostname = "MacBook-Air"
+serial = "C02MBA10GHST"
+
+[display]
+width = 2560
+height = 1600
+ppi = 227
+refresh_hz = 60
+touch_rotate = 0
+dynamic_island = "off"
+window_title = "GhostMac — MacBook Air 13 (MacBookAir10,1)"

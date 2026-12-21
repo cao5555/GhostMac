@@ -65,7 +65,8 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the full port map, memory l
 - `android/` — Kotlin Android Kiosk app (`MediaCodec` low-latency decoder, iOS 26+ Liquid Glass UI, raw multitouch + mouse/trackpad + soft keyboard) and standalone `build-apk.sh` (~2 s build, no Gradle required)
 - `ikernel-bridge/linux-vm/mactouch_shm/` — 55-line Linux ARM64 kernel module exposing QEMU NVDIMM as `MT_NORMAL` cacheable shared memory
 - `ikernel-bridge/patches/` — Minimal upstream patches for `idroid`, `reims-vgpu`, and `metal2vulkan`
-- `scripts/` — Manual start/stop/calibration/diagnostics scripts (`start-ikernel-stack.sh`, `stop-ikernel-stack.sh`, `calibrate-touch.sh`, `collect-logs.sh`)
+- `profiles/` — Declarative device-tree profiles (`mbp14-touch.toml`, `mba13-notchless.toml`, `mbp16-xdr.toml`, `imac-4k.toml`)
+- `scripts/` — Manual start/stop/profile/calibration scripts (`start-ikernel-stack.sh`, `start-local-window.sh`, `stop-ikernel-stack.sh`, `load-profile.py`, `calibrate-touch.sh`, `collect-logs.sh`)
 - `config/` — `example.toml` (copy to `config/local.toml`, gitignored)
 - `docs/` — [ARCHITECTURE.md](docs/ARCHITECTURE.md), [ACCEPTANCE.md](docs/ACCEPTANCE.md), [TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md)
 
@@ -86,15 +87,19 @@ cd feeder && swift build -c release
 adb install -r android/build-cli/MacTouchKiosk-debug.apk
 ```
 
-### 3. Start / Stop
+### 3. Start / Stop (With Device-Tree Profiles)
 ```bash
 cp config/example.toml config/local.toml
 
+# List built-in declarative device-tree profiles
+./scripts/load-profile.py --list
+
 # Option A: Headless Mac -> Android Tablet Touchscreen Mode (zero host windows)
-./scripts/start-ikernel-stack.sh
+./scripts/start-ikernel-stack.sh --profile mbp14-touch
 
 # Option B: Native Local macOS Window Mode (no Android tablet required, < 1 ms zero-copy Metal)
-./scripts/start-local-window.sh
+./scripts/start-local-window.sh --profile mba13-notchless
+# Or try --profile mbp16-xdr | --profile imac-4k | --profile path/to/custom.toml
 
 # Stop all daemons (or simply click Apple Menu -> Shut Down inside guest macOS)
 ./scripts/stop-ikernel-stack.sh
@@ -110,7 +115,7 @@ cp config/example.toml config/local.toml
 Because GhostMac decouples guest macOS userland from Apple's XNU kernel, hardware kexts, and AGX GPU generation, we are evolving it into a general-purpose **Apple Silicon multi-version & custom-device-tree ARM64 macOS runtime**:
 
 - [x] **Phase 1 — Native Local Zero-Copy Metal Window (`ghostmac-window`)**: Run GhostMac directly in a native macOS window without an Android tablet (`< 1 ms` latency, zero VideoToolbox encode, full keyboard/mouse/scroll HID + hardware cursor plane).
-- [ ] **Phase 2 — Declarative Device-Tree Profiles**: Switch guest identity (`Mac17,11` touch MBP, notchless MacBook Air, 4K iMac, custom DPI/aspect ratio, Dynamic Island toggle) via simple `.toml` profiles.
+- [x] **Phase 2 — Declarative Device-Tree Profiles**: Switch guest identity (`Mac17,11` touch MBP, notchless MacBook Air, 16-inch XDR MBP, 4K iMac, custom DPI/aspect ratio, Dynamic Island) via `profiles/*.toml` and `--profile`.
 - [ ] **Phase 3 — Multi-Version ARM64 macOS Matrix**: Expand Darwin/IOKit/Metal SPI compatibility to boot older ARM64 macOS releases (macOS 14/15/26+) on the newest Apple Silicon Macs for legacy app testing and preservation.
 
 ## Documentation

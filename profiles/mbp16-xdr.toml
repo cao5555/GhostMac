@@ -1,0 +1,20 @@
+# GhostMac Device-Tree Profile: MacBook Pro 16-inch XDR (High-Resolution)
+name = "mbp16-xdr"
+description = "MacBook Pro 16-inch Liquid Retina XDR (3456x2234)"
+
+[identity]
+model = "Mac16,5"
+cpu_brand = "Apple M4 Max"
+board = "J616AP"
+target_type = "J616"
+hostname = "MacBook-Pro"
+serial = "C02MBP16GHST"
+
+[display]
+width = 3456
+height = 2234
+ppi = 254
+refresh_hz = 60
+touch_rotate = 0
+dynamic_island = "off"
+window_title = "GhostMac — MacBook Pro 16 (Mac16,5)"

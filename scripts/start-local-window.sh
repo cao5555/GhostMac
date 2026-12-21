@@ -9,6 +9,17 @@ ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 BRIDGE_DIR="$ROOT_DIR/ikernel-bridge"
 KEY="$ROOT_DIR/tmp/debian_id_ed25519"
 WINDOW_BIN="$ROOT_DIR/feeder/.build/release/ghostmac-window"
+PROFILE="${PROFILE:-mbp14-touch}"
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --profile) PROFILE="$2"; shift 2 ;;
+    --list-profiles) python3 "$ROOT_DIR/scripts/load-profile.py" --list; exit 0 ;;
+    *) shift ;;
+  esac
+done
+eval "$(python3 "$ROOT_DIR/scripts/load-profile.py" --profile "$PROFILE" --shell)"
+echo "[start-local-window] Profile: $PROFILE_NAME ($PROFILE_MODEL / $PROFILE_CPU_BRAND / ${PROFILE_PANEL_WIDTH}x${PROFILE_PANEL_HEIGHT}@${PROFILE_PANEL_PPI})"
 
 mkdir -p "$ROOT_DIR/logs" "$ROOT_DIR/tmp"
 
@@ -43,7 +54,11 @@ for _ in $(seq 1 25); do
 done
 
 # 3. Mount 9p + ext4, load mactouch_shm.ko, and boot macOS under restart/shutdown supervisor
-ssh -i "$KEY" -p 2223 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null root@127.0.0.1 '
+ISLAND_FLAG=""
+if [[ "$PROFILE_DYNAMIC_ISLAND" == "always" ]]; then
+  ISLAND_FLAG="--dynamic-island always"
+fi
+ssh -i "$KEY" -p 2223 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null root@127.0.0.1 "
 set -e
 mkdir -p /mnt/host /srv/mac-pro
 mountpoint -q /mnt/host || mount -t 9p -o trans=virtio,version=9p2000.L hostbridge /mnt/host
@@ -51,48 +66,54 @@ mountpoint -q /srv/mac-pro || mount -o noatime /dev/vdb /srv/mac-pro
 if [ ! -e /dev/mactouch_region ] && [ -f /root/mactouch_shm/mactouch_shm.ko ]; then
   insmod /root/mactouch_shm/mactouch_shm.ko
 fi
-if ! ss -tlpn | grep -q ":27042 "; then
-  cat << "SUP" > /tmp/ikernel-supervisor.sh
+if ! ss -tlpn | grep -q ':27042 '; then
+  cat << 'SUP' > /tmp/ikernel-supervisor.sh
 #!/bin/sh
 export IDROID_PANEL_BIND=0.0.0.0
 export IDROID_SHM_SCANOUT=1
 export IDROID_GPULINK_SHM=1
-MARKER="/srv/mac-pro/ikernel.reboot"
+export GHOSTMAC_MODEL='$PROFILE_MODEL'
+export GHOSTMAC_CPU_BRAND='$PROFILE_CPU_BRAND'
+export GHOSTMAC_BOARD='$PROFILE_BOARD'
+export GHOSTMAC_TARGET_TYPE='$PROFILE_TARGET_TYPE'
+export GHOSTMAC_HOSTNAME='$PROFILE_HOSTNAME'
+MARKER='/srv/mac-pro/ikernel.reboot'
 while true; do
-  rm -f "$MARKER"
-  /mnt/host/dist/bin/ikernel-linux-arm64 \
-    --root /srv/mac-pro/root \
-    --gpu tcp:10.0.2.2:19500 \
-    --serial C02MAC00IDRD \
-    --panel 2560x1708@400 \
-    --touch-rotate 0 \
-    --panel-port 27042 \
+  rm -f \"\$MARKER\"
+  /mnt/host/dist/bin/ikernel-linux-arm64 \\
+    --root /srv/mac-pro/root \\
+    --gpu tcp:10.0.2.2:19500 \\
+    --serial '$PROFILE_SERIAL' \\
+    --panel '${PROFILE_PANEL_WIDTH}x${PROFILE_PANEL_HEIGHT}@${PROFILE_PANEL_PPI}' \\
+    --touch-rotate '$PROFILE_TOUCH_ROTATE' \\
+    $ISLAND_FLAG \\
+    --panel-port 27042 \\
     /sbin/launchd >> /tmp/ikernel-launchd.log 2>&1
-  rc=$?
+  rc=\$?
   for p in /proc/[0-9]*; do
-    [ "$(readlink "$p/exe" 2>/dev/null)" = "/mnt/host/dist/bin/ikernel-linux-arm64" ] && kill -9 "${p#/proc/}" 2>/dev/null || true
+    [ \"\$(readlink \"\$p/exe\" 2>/dev/null)\" = '/mnt/host/dist/bin/ikernel-linux-arm64' ] && kill -9 \"\${p#/proc/}\" 2>/dev/null || true
   done
-  action=""
-  [ -f "$MARKER" ] && action=$(tr -d " \r\n" < "$MARKER")
-  rm -f "$MARKER"
-  if [ "$action" = "restart" ] || [ "$rc" -eq 82 ]; then
+  action=''
+  [ -f \"\$MARKER\" ] && action=\$(tr -d ' \r\n' < \"\$MARKER\")
+  rm -f \"\$MARKER\"
+  if [ \"\$action\" = 'restart' ] || [ \"\$rc\" -eq 82 ]; then
     sleep 0.5
     continue
-  elif [ "$action" = "halt" ] || [ "$rc" -eq 72 ]; then
+  elif [ \"\$action\" = 'halt' ] || [ \"\$rc\" -eq 72 ]; then
     sync
     poweroff
     exit 0
   else
-    exit "$rc"
+    exit \"\$rc\"
   fi
 done
 SUP
   chmod +x /tmp/ikernel-supervisor.sh
   : > /tmp/ikernel-launchd.log
   nohup /tmp/ikernel-supervisor.sh </dev/null >/dev/null 2>&1 &
-  echo $! > /tmp/ikernel-launchd.pid
+  echo \$! > /tmp/ikernel-launchd.pid
 fi
-'
+"
 
 # 4. Launch native zero-copy Metal macOS window viewer
 echo "[start-local-window] Opening native zero-copy Metal window..."
@@ -100,4 +121,5 @@ exec "$WINDOW_BIN" \
   --panel-host 127.0.0.1 \
   --panel-port 27042 \
   --shm-scanout "$ROOT_DIR/tmp/mactouch-gpu-surface-ram.bin" \
-  --title "GhostMac (Mac17,11)"
+  --panel-size "${PROFILE_PANEL_WIDTH}x${PROFILE_PANEL_HEIGHT}" \
+  --title "$PROFILE_WINDOW_TITLE"

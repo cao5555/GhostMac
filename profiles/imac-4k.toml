@@ -1,0 +1,20 @@
+# GhostMac Device-Tree Profile: Desktop 4K 16:9 Display (iMac)
+name = "imac-4k"
+description = "Desktop iMac 16:9 4K Retina (3840x2160)"
+
+[identity]
+model = "iMac21,1"
+cpu_brand = "Apple M3"
+board = "J456AP"
+target_type = "J456"
+hostname = "iMac"
+serial = "C02IMAC4KGH0"
+
+[display]
+width = 3840
+height = 2160
+ppi = 218
+refresh_hz = 60
+touch_rotate = 0
+dynamic_island = "off"
+window_title = "GhostMac — iMac 4K (iMac21,1)"
