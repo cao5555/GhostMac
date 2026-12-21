@@ -47,17 +47,47 @@ if [ ! -e /dev/mactouch_region ] && [ -f /root/mactouch_shm/mactouch_shm.ko ]; t
   insmod /root/mactouch_shm/mactouch_shm.ko
 fi
 if ! ss -tlpn | grep -q ":27042 "; then
-  export IDROID_PANEL_BIND=0.0.0.0
-  export IDROID_SHM_SCANOUT=1
-  export IDROID_GPULINK_SHM=1
-  nohup /mnt/host/dist/bin/ikernel-linux-arm64 \
+  cat << "SUP" > /tmp/ikernel-supervisor.sh
+#!/bin/sh
+export IDROID_PANEL_BIND=0.0.0.0
+export IDROID_SHM_SCANOUT=1
+export IDROID_GPULINK_SHM=1
+MARKER="/srv/mac-pro/ikernel.reboot"
+while true; do
+  rm -f "$MARKER"
+  /mnt/host/dist/bin/ikernel-linux-arm64 \
     --root /srv/mac-pro/root \
     --gpu tcp:10.0.2.2:19500 \
     --serial C02MAC00IDRD \
     --panel 2560x1708@400 \
     --touch-rotate 0 \
     --panel-port 27042 \
-    /sbin/launchd </dev/null >/tmp/ikernel-launchd.log 2>&1 &
+    /sbin/launchd >> /tmp/ikernel-launchd.log 2>&1
+  rc=$?
+  for p in /proc/[0-9]*; do
+    [ "$(readlink "$p/exe" 2>/dev/null)" = "/mnt/host/dist/bin/ikernel-linux-arm64" ] && kill -9 "${p#/proc/}" 2>/dev/null || true
+  done
+  action=""
+  [ -f "$MARKER" ] && action=$(tr -d " \r\n" < "$MARKER")
+  rm -f "$MARKER"
+  if [ "$action" = "restart" ] || [ "$rc" -eq 82 ]; then
+    echo "[supervisor] macOS Restart requested (rc=$rc) — rebooting ikernel..." >> /tmp/ikernel-launchd.log
+    sleep 0.5
+    continue
+  elif [ "$action" = "halt" ] || [ "$rc" -eq 72 ]; then
+    echo "[supervisor] macOS Shut Down requested (rc=$rc) — powering off VM..." >> /tmp/ikernel-launchd.log
+    sync
+    poweroff
+    exit 0
+  else
+    echo "[supervisor] ikernel exited (rc=$rc), stopping supervisor." >> /tmp/ikernel-launchd.log
+    exit "$rc"
+  fi
+done
+SUP
+  chmod +x /tmp/ikernel-supervisor.sh
+  : > /tmp/ikernel-launchd.log
+  nohup /tmp/ikernel-supervisor.sh </dev/null >/dev/null 2>&1 &
   echo $! > /tmp/ikernel-launchd.pid
 fi
 '
@@ -82,4 +112,16 @@ if ! pgrep -f "mac-touch-feeder" >/dev/null 2>&1; then
     </dev/null >"$ROOT_DIR/logs/m2-feeder-live.log" 2>&1 &
   echo $! > "$ROOT_DIR/tmp/feeder.pid"
   echo "[start-ikernel-stack] mac-touch-feeder started (PID $(cat "$ROOT_DIR/tmp/feeder.pid"), tablet=$TABLET_IP)"
+fi
+
+# 6. Host-side poweroff watcher: when Debian VM powers off (macOS Shut Down), stop feeder & gpu-host too
+if ! pgrep -f "ghostmac-poweroff-watcher" >/dev/null 2>&1; then
+  nohup bash -c '
+    exec -a ghostmac-poweroff-watcher bash -c "
+      while pgrep -f ikernel-debian-arm64 >/dev/null 2>&1; do
+        sleep 2
+      done
+      \"$0\" >/dev/null 2>&1 || true
+    " "$1"
+  ' "$ROOT_DIR/scripts/stop-ikernel-stack.sh" </dev/null >/dev/null 2>&1 &
 fi
