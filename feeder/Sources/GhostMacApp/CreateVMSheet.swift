@@ -30,6 +30,7 @@ final class CreateVMFormState: ObservableObject {
     @Published var vcpus: Int = 6
 
     @Published var imageMode: ImageSourceMode = .local
+    @Published var diskStorageFolder: String = ""
     @Published var localImagePath: String = ""
     @Published var customDownloadURL: String = ""
     @Published var downloadThreads: Int = 8
@@ -147,6 +148,11 @@ struct CreateVMSheet: View {
                 }
 
                 Section("Disk Image / IPSW Source") {
+                    HStack {
+                        TextField("VM Disk Storage Folder (choose folder)", text: $form.diskStorageFolder)
+                        Button("Choose Folder…") { pickStorageFolder() }
+                    }
+
                     Picker("Source", selection: $form.imageMode) {
                         ForEach(ImageSourceMode.allCases) { mode in
                             Text(mode.rawValue).tag(mode)
@@ -197,8 +203,12 @@ struct CreateVMSheet: View {
                                         downloader.cancel()
                                     } else {
                                         let url = downloader.preferredURL(for: form.selectedRelease, customURL: form.customDownloadURL)
-                                        let dst = URL(fileURLWithPath: store.workspaceRoot)
-                                            .appendingPathComponent("downloads/\(form.selectedRelease.id).ipsw")
+                                        let baseDir = form.diskStorageFolder.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                                            ? "\(store.workspaceRoot)/downloads"
+                                            : form.diskStorageFolder
+                                        let ext = url.hasSuffix(".pkg") ? "pkg" : (url.hasSuffix(".dmg") ? "dmg" : "ipsw")
+                                        let dst = URL(fileURLWithPath: baseDir)
+                                            .appendingPathComponent("\(form.selectedRelease.id).\(ext)")
                                         downloader.startDownload(urlString: url, destination: dst, threadCount: form.downloadThreads) { savedURL in
                                             form.localImagePath = savedURL.path
                                         }
@@ -217,8 +227,27 @@ struct CreateVMSheet: View {
             HStack {
                 Spacer()
                 Button("Create Virtual Machine") {
+                    let vmName = form.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? form.model : form.name
+                    var finalDiskPath = form.localImagePath.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let folder = form.diskStorageFolder.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if finalDiskPath.isEmpty && !folder.isEmpty {
+                        let slug = vmName
+                            .replacingOccurrences(of: " ", with: "-")
+                            .replacingOccurrences(of: "\"", with: "")
+                            .replacingOccurrences(of: "/", with: "-")
+                        try? FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
+                        let newImgPath = URL(fileURLWithPath: folder).appendingPathComponent("\(slug).img").path
+                        if !FileManager.default.fileExists(atPath: newImgPath) {
+                            FileManager.default.createFile(atPath: newImgPath, contents: nil)
+                            if let fh = FileHandle(forWritingAtPath: newImgPath) {
+                                try? fh.truncate(atOffset: UInt64(Int(form.diskGB)) * 1024 * 1024 * 1024)
+                                try? fh.close()
+                            }
+                        }
+                        finalDiskPath = newImgPath
+                    }
                     let vm = GhostVMConfig(
-                        name: form.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? form.model : form.name,
+                        name: vmName,
                         macOSVersion: form.selectedRelease.title,
                         macOSBuild: form.selectedRelease.build,
                         model: form.model,
@@ -235,7 +264,7 @@ struct CreateVMSheet: View {
                         panelPPI: form.panelPPI,
                         dynamicIsland: form.dynamicIsland,
                         gpuOptimization: form.gpuOptimization,
-                        diskImagePath: form.localImagePath
+                        diskImagePath: finalDiskPath
                     )
                     store.addVM(vm)
                     dismiss()
@@ -248,7 +277,25 @@ struct CreateVMSheet: View {
         }
         .frame(width: 640, height: 680)
         .task {
+            if form.diskStorageFolder.isEmpty {
+                form.diskStorageFolder = "\(store.workspaceRoot)/vm-copies"
+            }
             await downloader.detectRegion()
+        }
+    }
+
+    private func pickStorageFolder() {
+        let panel = NSOpenPanel()
+        panel.title = "Select VM Disk Storage Folder"
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.canCreateDirectories = true
+        panel.allowsMultipleSelection = false
+        if !form.diskStorageFolder.isEmpty {
+            panel.directoryURL = URL(fileURLWithPath: form.diskStorageFolder)
+        }
+        if panel.runModal() == .OK, let url = panel.url {
+            form.diskStorageFolder = url.path
         }
     }
 
