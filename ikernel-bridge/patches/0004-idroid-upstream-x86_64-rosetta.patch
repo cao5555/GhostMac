@@ -1,0 +1,1027 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 80e6f63..d691b8e 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -10,9 +10,14 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
+ add_compile_options(-Wall -Wextra -Wno-unused-parameter -fno-exceptions -fno-rtti
+                     -fno-stack-protector -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0)
+ 
+-# Guest callbacks execute host text with the guest's TLS and reserved x18.
+-# Atomic operations must not call host runtime dispatch helpers either.
+-set_source_files_properties(kernel/avc.cpp PROPERTIES COMPILE_OPTIONS "-ffixed-x18;-mno-outline-atomics")
++if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|amd64|AMD64")
++  set(IKERNEL_ENTRY_ASM kernel/entry_x86_64.S)
++else()
++  set(IKERNEL_ENTRY_ASM kernel/entry.S)
++  # Guest callbacks execute host text with the guest's TLS and reserved x18.
++  # Atomic operations must not call host runtime dispatch helpers either.
++  set_source_files_properties(kernel/avc.cpp PROPERTIES COMPILE_OPTIONS "-ffixed-x18;-mno-outline-atomics")
++endif()
+ 
+ add_executable(ikernel
+   kernel/main.cpp
+@@ -32,7 +37,7 @@ add_executable(ikernel
+   kernel/identity.cpp
+   kernel/signals.cpp
+   kernel/isa_compat.cpp
+-  kernel/entry.S
++  ${IKERNEL_ENTRY_ASM}
+   kernel/trap.cpp
+   kernel/bsd.cpp
+   kernel/bsd_aio.cpp
+diff --git a/kernel/avc.cpp b/kernel/avc.cpp
+index 8d7920f..a8bc72d 100644
+--- a/kernel/avc.cpp
++++ b/kernel/avc.cpp
+@@ -186,7 +186,13 @@ struct Video {
+   // never close a descriptor under a blocked reader or shut down a reused fd.
+   bool cancelled() const { return __atomic_load_n(&stopped, __ATOMIC_ACQUIRE); }
+   void lockFd() {
+-    while (__atomic_test_and_set(&changingFd, __ATOMIC_ACQUIRE)) asm volatile("yield");
++    while (__atomic_test_and_set(&changingFd, __ATOMIC_ACQUIRE)) {
++#if defined(__x86_64__)
++      asm volatile("pause");
++#else
++      asm volatile("yield");
++#endif
++    }
+   }
+   void unlockFd() { __atomic_clear(&changingFd, __ATOMIC_RELEASE); }
+   void stop() {
+@@ -751,7 +757,13 @@ int mac_create_session(void* a0, void* a1, void* a2, void* a3, void* a4, void* a
+     register_mac_decoders();
+     mac_reg_state.store(2, std::memory_order_release);
+   } else {
+-    while (mac_reg_state.load(std::memory_order_acquire) != 2) asm volatile("yield");
++    while (mac_reg_state.load(std::memory_order_acquire) != 2) {
++#if defined(__x86_64__)
++      asm volatile("pause");
++#else
++      asm volatile("yield");
++#endif
++    }
+   }
+   auto real_create =
+       reinterpret_cast<int (*)(void*, void*, void*, void*, void*, void*, void*)>(active.create_session);
+diff --git a/kernel/bsd_sysctl.cpp b/kernel/bsd_sysctl.cpp
+index 011d54f..989dd3e 100644
+--- a/kernel/bsd_sysctl.cpp
++++ b/kernel/bsd_sysctl.cpp
+@@ -138,8 +138,14 @@ const Entry kEntries[] = {
+     {"kern.osbuildconfig", {0}, [] { return str("user"); }},
+     {"kern.dyld_flags", {0}, [] { return i64(0); }},
+     {"hw.osenvironment", {0}, [] { return str(""); }},
+-    {"hw.target", {0}, [] { return str(loader::is_macos() ? "J313AP" : identity::get().board); }},
+-    {"hw.jetsam_properties_product_type", {0}, [] { return str(loader::is_macos() ? "J313" : identity::get().target_type); }},
++    {"hw.target", {0}, [] {
++      if (const char* v = getenv("GHOSTMAC_BOARD"); v && *v) return str(v);
++      return str(loader::is_macos() ? "J313AP" : identity::get().board);
++    }},
++    {"hw.jetsam_properties_product_type", {0}, [] {
++      if (const char* v = getenv("GHOSTMAC_TARGET_TYPE"); v && *v) return str(v);
++      return str(loader::is_macos() ? "J313" : identity::get().target_type);
++    }},
+     {"hw.ephemeral_storage", {0}, [] { return i32(0); }},
+     {"hw.features.allows_security_research", {0}, [] { return i32(0); }},
+     {"security.mac.lockdown_mode_state", {0}, [] { return i32(0); }},
+@@ -149,7 +155,7 @@ const Entry kEntries[] = {
+     {"kern.bootobjectspath", {0}, [] { return str(""); }},
+     {"kern.memorystatus_level", {0}, [] { return i32(proc::memorystatus_level()); }},
+     {"hw.machine", {6, 1}, [] { return str(loader::is_macos() ? "arm64" : identity::get().machine); }},
+-    {"hw.model", {6, 2}, [] { return str(loader::is_macos() ? "MacBookAir10,1" : identity::get().board); }},
++    {"hw.model", {6, 2}, [] { return str(loader::is_macos() ? identity::get().machine : identity::get().board); }},
+     {"hw.ncpu", {6, 3}, [] { return i32(ncpu()); }},
+     {"hw.byteorder", {6, 4}, [] { return i32(1234); }},
+     {"hw.physmem", {6, 5}, [] { return i32(memsize() > 0x7fffffff ? 0x7fffffff : memsize()); }},
+@@ -173,8 +179,8 @@ const Entry kEntries[] = {
+     {"hw.l2cachesize", {0}, [] { return i64(4194304); }},
+     {"hw.tbfrequency", {0}, [] { return i64(commpage::kFrequency); }},
+     {"hw.pagesize32", {0}, [] { return i64(16384); }},
+-    {"hw.targettype", {0}, [] { return str(loader::is_macos() ? "J313" : identity::get().target_type); }},
+-    {"hw.product", {0}, [] { return str(loader::is_macos() ? "MacBookAir10,1" : identity::get().machine); }},
++    {"hw.targettype", {0}, [] { return str(identity::get().target_type); }},
++    {"hw.product", {0}, [] { return str(identity::get().machine); }},
+     {"hw.nperflevels", {0}, [] { return i32(cpu_topo::info().heterogeneous ? 2 : 1); }},
+     {"hw.perflevel0.name", {0}, [] { return str("Performance"); }},
+     {"hw.perflevel0.physicalcpu", {0}, [] { return i32(cpu_topo::info().p_cpus); }},
+@@ -194,6 +200,7 @@ const Entry kEntries[] = {
+     {"hw.perflevel1.l1icachesize", {0}, [] { return i32(131072); }},
+     {"hw.perflevel1.l1dcachesize", {0}, [] { return i32(65536); }},
+     {"hw.perflevel1.l2cachesize", {0}, [] { return i32(4194304); }},
++#if defined(__aarch64__)
+     {"hw.optional.arm64", {0}, [] { return i32(1); }},
+     {"hw.optional.neon", {0}, [] { return i32(1); }},
+     {"hw.optional.floatingpoint", {0}, [] { return i32(1); }},
+@@ -228,6 +235,15 @@ const Entry kEntries[] = {
+     {"hw.optional.arm.FEAT_SME2", {0}, [] { return i32(0); }},
+     {"hw.optional.arm.FEAT_PAuth", {0}, [] { return i32(hwcap(HWCAP_PACA)); }},
+     {"hw.optional.amx_version", {0}, [] { return i32(0); }},
++#else
++    {"hw.optional.x86_64", {0}, [] { return i32(1); }},
++    {"hw.optional.sse4_1", {0}, [] { return i32(1); }},
++    {"hw.optional.sse4_2", {0}, [] { return i32(1); }},
++    {"hw.optional.aes", {0}, [] { return i32(1); }},
++    {"hw.optional.avx1_0", {0}, [] { return i32(1); }},
++    {"hw.optional.avx2_0", {0}, [] { return i32(1); }},
++    {"hw.optional.floatingpoint", {0}, [] { return i32(1); }},
++#endif
+     {"vm.memory_pressure", {0}, [] { return i32(proc::memorystatus_level() < 25 ? 1 : 0); }},
+     {"kern.memorystatus_vm_pressure_level", {0}, [] {
+       int32_t lvl = proc::memorystatus_level();
+@@ -250,7 +266,11 @@ const Entry kEntries[] = {
+     {"vm.vm_page_free_target", {0}, [] { return i32(4000); }},
+     {"vm.shared_region_pager_reclaimed", {0}, [] { return i32(0); }},
+     {"vm.malloc_ranges", {0}, [] { return str("0x400000000:0x500000000 0x780000000:0xfc0000000"); }},
+-    {"machdep.cpu.brand_string", {0}, [] { return str(loader::is_macos() ? "Apple M1" : "Apple Silicon"); }},
++    {"machdep.cpu.brand_string", {0}, [] {
++      if (!loader::is_macos()) return str("Apple Silicon");
++      if (const char* v = getenv("GHOSTMAC_CPU_BRAND"); v && *v) return str(v);
++      return str(strcmp(identity::get().machine, "Mac17,11") == 0 ? "Apple M5 Max" : "Apple M1");
++    }},
+     {"machdep.wake_abstime", {0}, [] { return i64(0); }},
+     {"machdep.wake_conttime", {0}, [] { return i64(0); }},
+     {"security.mac.amfi.developer_mode_status", {0}, [] { return i32(1); }},
+diff --git a/kernel/commpage.cpp b/kernel/commpage.cpp
+index 398a82b..46668e0 100644
+--- a/kernel/commpage.cpp
++++ b/kernel/commpage.cpp
+@@ -34,9 +34,15 @@ void put(uint8_t* page, uint32_t off, T v) {
+ }
+ 
+ uint64_t cntvct() {
++#if defined(__x86_64__)
++  struct timespec ts;
++  clock_gettime(CLOCK_MONOTONIC_RAW, &ts);
++  return static_cast<uint64_t>(ts.tv_sec) * 1000000000ull + static_cast<uint64_t>(ts.tv_nsec);
++#else
+   uint64_t v;
+   asm volatile("isb; mrs %0, cntvct_el0" : "=r"(v));
+   return v;
++#endif
+ }
+ 
+ const uint64_t host_rate = host_frequency();
+@@ -69,6 +75,12 @@ Shared* g_shared = nullptr;
+ 
+ // Host HWCAPs -> Darwin cpu_capabilities64.
+ uint64_t capabilities(int ncpu) {
++#if defined(__x86_64__)
++  // Darwin x86_64 _COMM_PAGE_CPU_CAPABILITIES64: SSE..SSE4.2 + 64-bit + ncpu
++  uint64_t c = 0x0000201Full | (static_cast<uint64_t>(ncpu & 0xFF) << 16);
++  if (ncpu == 1) c |= 0x8000;
++  return c;
++#else
+   unsigned long hw = getauxval(AT_HWCAP), hw2 = getauxval(AT_HWCAP2);
+   uint64_t c = 0x100 /*AdvSIMD*/ | 0x400 /*Vfp*/ | 0x1000 /*Event*/ | 0x2000 /*FMA*/ |
+                0x20 /*Cache64*/ | 0x80 /*FastThreadLocalStorage*/ | 0x800 /*UCNormalMemory*/;
+@@ -99,6 +111,7 @@ uint64_t capabilities(int ncpu) {
+   if (hw & HWCAP_DIT) c |= 0x200000000000000ull;
+   // Never: SME/SME2 (Apple's ABI for them is not the host's), AMX, TPRO.
+   return c;
++#endif
+ }
+ 
+ }  // namespace
+@@ -121,9 +134,13 @@ void update_fast_time(bool allow) {
+ 
+ void quiescent_tick() {
+   const auto now = [] {
++#if defined(__x86_64__)
++    return cntvct();
++#else
+     uint64_t v;
+     asm volatile("mrs %0, cntvct_el0" : "=r"(v));
+     return v;
++#endif
+   };
+   auto& counter = *reinterpret_cast<std::atomic<uint64_t>*>(g_shared->page + kQuiescentCounter);
+   quiescent::Claim step;
+diff --git a/kernel/counter.cpp b/kernel/counter.cpp
+index 0d6ef90..fc223ce 100644
+--- a/kernel/counter.cpp
++++ b/kernel/counter.cpp
+@@ -9,15 +9,25 @@ namespace idroid::commpage {
+ namespace {
+ 
+ uint64_t cntfrq() {
++#if defined(__x86_64__)
++  return 1000000000ull;
++#else
+   uint64_t f;
+   asm volatile("mrs %0, cntfrq_el0" : "=r"(f));
+   return f;
++#endif
+ }
+ 
+ uint64_t cntvct() {
++#if defined(__x86_64__)
++  struct timespec ts;
++  clock_gettime(CLOCK_MONOTONIC_RAW, &ts);
++  return static_cast<uint64_t>(ts.tv_sec) * 1000000000ull + static_cast<uint64_t>(ts.tv_nsec);
++#else
+   uint64_t v;
+   asm volatile("isb; mrs %0, cntvct_el0" : "=r"(v));
+   return v;
++#endif
+ }
+ 
+ uint64_t clock_ns(clockid_t id) {
+diff --git a/kernel/entry_x86_64.S b/kernel/entry_x86_64.S
+new file mode 100644
+index 0000000..bae7bcb
+--- /dev/null
++++ b/kernel/entry_x86_64.S
+@@ -0,0 +1,111 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++// GhostMac Phase 4 (M4.4b): x86_64 Linux guest entry, signal trampoline, and fault-safe guest memory ops.
++// Unlike ARM64 (where host TLS and guest TPIDRRO_EL0 collide), Linux x86_64 uses %fs for host TLS
++// and Darwin x86_64 uses %gs for guest TSD, so zero TLS register swap is needed on signal entry.
++
++    .text
++    .p2align 4
++
++// void idroid_enter_guest_regs(const uint64_t regs[11])
++// Convention: regs[0..5] = rdi, rsi, rdx, rcx, r8, r9; regs[8] = rsp; regs[9] = rip; regs[10] = tsd
++    .globl idroid_enter_guest_regs
++    .type idroid_enter_guest_regs, @function
++idroid_enter_guest_regs:
++    pushq %rbp
++    movq  %rsp, %rbp
++    pushq %rbx
++    movq  %rdi, %rbx
++    call  idroid_thread_host_for_enter
++    movq  64(%rbx), %rsp        // guest rsp (regs[8])
++    movq  72(%rbx), %r11        // guest rip (regs[9])
++    movq   0(%rbx), %rdi
++    movq   8(%rbx), %rsi
++    movq  16(%rbx), %rdx
++    movq  24(%rbx), %rcx
++    movq  32(%rbx), %r8
++    movq  40(%rbx), %r9
++    xorq  %rax, %rax
++    xorq  %rbp, %rbp
++    xorq  %rbx, %rbx
++    jmp   *%r11
++    .size idroid_enter_guest_regs, .-idroid_enter_guest_regs
++
++// void idroid_enter_guest_state(const uint64_t state[34])
++// x86_thread_state64_t layout: rax(0), rbx(8), rcx(16), rdx(24), rdi(32), rsi(40),
++//   rbp(48), rsp(56), r8(64)..r15(120), rip(128)
++    .globl idroid_enter_guest_state
++    .type idroid_enter_guest_state, @function
++idroid_enter_guest_state:
++    pushq %rbp
++    movq  %rsp, %rbp
++    pushq %rbx
++    movq  %rdi, %rbx
++    call  idroid_thread_host_for_enter
++    movq  56(%rbx), %rsp        // rsp
++    movq 128(%rbx), %r11        // rip
++    pushq %r11                  // return target on guest stack
++    movq   0(%rbx), %rax
++    movq  16(%rbx), %rcx
++    movq  24(%rbx), %rdx
++    movq  32(%rbx), %rdi
++    movq  40(%rbx), %rsi
++    movq  48(%rbx), %rbp
++    movq  64(%rbx), %r8
++    movq  72(%rbx), %r9
++    movq  80(%rbx), %r10
++    movq  96(%rbx), %r12
++    movq 104(%rbx), %r13
++    movq 112(%rbx), %r14
++    movq 120(%rbx), %r15
++    movq   8(%rbx), %rbx
++    ret
++    .size idroid_enter_guest_state, .-idroid_enter_guest_state
++
++    .globl idroid_fast_svc_entry
++    .type idroid_fast_svc_entry, @function
++idroid_fast_svc_entry:
++    ud2
++    .size idroid_fast_svc_entry, .-idroid_fast_svc_entry
++
++// Signal entry trampoline: %fs is already host TLS, align stack to 16 bytes and dispatch.
++    .globl idroid_signal_entry
++    .type idroid_signal_entry, @function
++idroid_signal_entry:
++    pushq %rbp
++    movq  %rsp, %rbp
++    andq  $-16, %rsp
++    call  idroid_signal_dispatch
++    movq  %rbp, %rsp
++    popq  %rbp
++    ret
++    .size idroid_signal_entry, .-idroid_signal_entry
++
++// Fault-safe guest 32-bit store and CAS (signals.cpp redirects SIGSEGV in [lo, hi) -> recover)
++    .globl idroid_guest_word_fault_lo
++    .globl idroid_guest_word_fault_hi
++    .globl idroid_guest_word_recover
++    .globl idroid_guest_store32
++    .type idroid_guest_store32, @function
++idroid_guest_word_fault_lo:
++idroid_guest_store32:
++    movl  %esi, (%rdi)
++    movl  $1, %eax
++    ret
++    .size idroid_guest_store32, .-idroid_guest_store32
++
++    .globl idroid_guest_cas32
++    .type idroid_guest_cas32, @function
++idroid_guest_cas32:
++    movl  (%rsi), %eax
++    lock cmpxchgl %edx, (%rdi)
++    movl  %eax, (%rsi)
++    sete  %al
++    movzbl %al, %eax
++    ret
++idroid_guest_word_fault_hi:
++idroid_guest_word_recover:
++    xorl  %eax, %eax
++    ret
++    .size idroid_guest_cas32, .-idroid_guest_cas32
++
++    .section .note.GNU-stack,"",@progbits
+diff --git a/kernel/hostlink.cpp b/kernel/hostlink.cpp
+index 58fe734..3beb39d 100644
+--- a/kernel/hostlink.cpp
++++ b/kernel/hostlink.cpp
+@@ -12,6 +12,7 @@
+ #include <signal.h>
+ #include <sys/eventfd.h>
+ #include <sys/file.h>
++#include <sys/mman.h>
+ #include <sys/resource.h>
+ #include <sys/socket.h>
+ #include <sys/stat.h>
+@@ -69,6 +70,7 @@ bool peer_is_self(int fd) {
+ int listen_unix(const char* path, const char* name, int backlog = 1);
+ 
+ constexpr uint32_t kFrameMagic = 0x42464449;  // 'IDFB'
++constexpr uint32_t kShmFrameMagic = 0x48534449;  // 'IDSH': zero-copy NVDIMM scanout slot (0 or 1) at +192 MiB in /dev/mactouch_surface
+ constexpr uint32_t kPowerMagic = 0x57504449;  // 'IDPW'
+ constexpr uint32_t kCursorImageMagic = 0x42434449;  // 'IDCB'
+ constexpr uint32_t kCursorPosMagic = 0x50434449;  // 'IDCP'
+@@ -178,6 +180,21 @@ struct PanelClient {
+ std::atomic<InputSink> g_sink{nullptr};
+ std::atomic<bool> g_started{false};
+ 
++uint8_t* shm_scanout_base() {
++  static uint8_t* base = []() -> uint8_t* {
++    const char* env = getenv("IDROID_SHM_SCANOUT");
++    if (!env || !*env || env[0] == '0') return nullptr;
++    int fd = ::open("/dev/mactouch_surface", O_RDWR | O_CLOEXEC);
++    if (fd < 0) return nullptr;
++    void* p = mmap(nullptr, 64u << 20, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 192u << 20);
++    ::close(fd);
++    if (p == MAP_FAILED) return nullptr;
++    logf("ikernel: zero-copy NVDIMM scanout active (/dev/mactouch_surface @192MiB, 2x32MiB)");
++    return static_cast<uint8_t*>(p);
++  }();
++  return base;
++}
++
+ bool write_all(int fd, const void* p, size_t n) {
+   const uint8_t* b = static_cast<const uint8_t*>(p);
+   while (n) {
+@@ -376,12 +393,27 @@ uint64_t scan(std::vector<uint8_t>* out, uint32_t* width, uint32_t* height) {
+     const uint8_t* s = p.pixels + y * p.bytes_per_row;
+     if (p.rgba16f) {
+       for (uint32_t x = 0; x < p.width; ++x, s += 8, d += 4) {
++#if defined(__aarch64__)
+         __fp16 ch[4];
+         memcpy(ch, s, sizeof ch);
+         for (int c = 0; c < 3; ++c) {
+           float v = ch[c];
+           d[c] = v > 0 ? (v >= 1 ? 255 : static_cast<uint8_t>(v * 255 + 0.5f)) : 0;
+         }
++#else
++        uint16_t ch[4];
++        memcpy(ch, s, sizeof ch);
++        for (int c = 0; c < 3; ++c) {
++          uint32_t h = ch[c];
++          uint32_t sign = (h & 0x8000u) << 16;
++          uint32_t exp = (h >> 10) & 0x1Fu;
++          uint32_t mant = h & 0x3FFu;
++          uint32_t fbits = exp ? (sign | ((exp + 112u) << 23) | (mant << 13)) : 0u;
++          float v = 0.0f;
++          memcpy(&v, &fbits, 4);
++          d[c] = v > 0 ? (v >= 1 ? 255 : static_cast<uint8_t>(v * 255 + 0.5f)) : 0;
++        }
++#endif
+         d[3] = 0xff;
+         uint32_t px;
+         memcpy(&px, d, 4);
+@@ -609,6 +641,37 @@ void* serve_client(void* arg) {
+       continue;
+     }
+     pacer.note_scan(now_us(), scan_cap_fps);
++    uint8_t* shm = shm_scanout_base();
++    if (shm) {
++      Picture p{};
++      auto lock = g_scanout_lock.load();
++      auto unlock = g_scanout_unlock.load();
++      if (lock && unlock && lock(&p)) {
++        const size_t row_bytes = static_cast<size_t>(p.width) * 4;
++        const size_t total_bytes = row_bytes * p.height;
++        if (!p.rgba16f && p.width > 0 && p.height > 0 && total_bytes <= (32u << 20)) {
++          static uint32_t shm_slot = 0;
++          const uint32_t slot = (shm_slot++) & 1u;
++          uint8_t* dst = shm + static_cast<size_t>(slot) * (32u << 20);
++          if (p.bytes_per_row == row_bytes) {
++            memcpy(dst, p.pixels, total_bytes);
++          } else {
++            for (uint32_t y = 0; y < p.height; ++y) {
++              memcpy(dst + y * row_bytes, p.pixels + y * p.bytes_per_row, row_bytes);
++            }
++          }
++          unlock();
++          __sync_synchronize();
++          hdr[0] = kShmFrameMagic;
++          hdr[1] = p.width;
++          hdr[2] = p.height;
++          hdr[3] = slot;
++          if (!write_all(fd, hdr, sizeof hdr)) break;
++          continue;
++        }
++        unlock();
++      }
++    }
+     uint32_t w = 0, h = 0;
+     uint64_t hash = scan(&out, &w, &h);
+     if (!hash || hash == sent_hash) continue;  // nothing to show, or the same picture again
+diff --git a/kernel/isa_compat.cpp b/kernel/isa_compat.cpp
+index b1ba354..5cdac0e 100644
+--- a/kernel/isa_compat.cpp
++++ b/kernel/isa_compat.cpp
+@@ -24,6 +24,21 @@
+ #include "vm.h"
+ 
+ namespace idroid::isa_compat {
++#if defined(__x86_64__)
++void init() {}
++bool emulates_address_pac() { return false; }
++bool emulates_generic_pac() { return false; }
++const uint64_t* generic_key() { static const uint64_t k[2] = {0, 0}; return k; }
++void set_pacga_stubs(bool) {}
++void set_soft_pacga(bool) {}
++bool pacga_stubs() { return false; }
++bool emulate(ucontext_t*) { return false; }
++void note_image(uint64_t, uint64_t) {}
++void note_copy(uint64_t, uint64_t, uint64_t) {}
++void forget(uint64_t, uint64_t) {}
++void forget_all() {}
++void reset_after_fork() {}
++#else
+ namespace {
+ 
+ bool g_jscvt, g_address_pac, g_generic_pac, g_rcpc, g_sha3;
+@@ -388,5 +403,6 @@ bool emulate(ucontext_t* uc) {
+   if (g_address_pac && address_pac(m, insn)) return true;
+   return rewritten_meanwhile(m.pc);
+ }
++#endif
+ 
+ }  // namespace idroid::isa_compat
+diff --git a/kernel/loader.cpp b/kernel/loader.cpp
+index 5b8255d..77a959e 100644
+--- a/kernel/loader.cpp
++++ b/kernel/loader.cpp
+@@ -466,7 +466,11 @@ bool emit_svc_trampoline(uint64_t tramp, uint64_t tramp_len, const std::vector<u
+   constexpr uint32_t kOffTmp16 = static_cast<uint32_t>(__builtin_offsetof(ThreadHost, tmp_x16));
+   constexpr uint32_t kOffFastPc = static_cast<uint32_t>(__builtin_offsetof(ThreadHost, fast_uc) +
+                                                         __builtin_offsetof(ucontext_t, uc_mcontext) +
++#if defined(__x86_64__)
++                                                        __builtin_offsetof(mcontext_t, gregs));
++#else
+                                                         __builtin_offsetof(mcontext_t, pc));
++#endif
+   uint32_t imm_adr = static_cast<uint32_t>(pc_table_off - 4);
+   w[0] = 0xF9000000u | ((kOffTmp15 / 8) << 10) | (17u << 5) | 15u;  // str x15, [x17, #TH_TMP15]
+   w[1] = 0x10000000u | ((imm_adr & 3u) << 29) | (((imm_adr >> 2) & 0x7FFFFu) << 5) | 15u;  // adr x15, pc_table
+diff --git a/kernel/shm.cpp b/kernel/shm.cpp
+index 5cc94c4..0a2d724 100644
+--- a/kernel/shm.cpp
++++ b/kernel/shm.cpp
+@@ -165,9 +165,15 @@ bool leave_outer_lock() {
+ }
+ 
+ inline uint64_t ticks() {
++#if defined(__x86_64__)
++  struct timespec ts;
++  clock_gettime(CLOCK_MONOTONIC_RAW, &ts);
++  return static_cast<uint64_t>(ts.tv_sec) * 1000000000ull + static_cast<uint64_t>(ts.tv_nsec);
++#else
+   uint64_t t;
+   asm volatile("mrs %0, cntvct_el0" : "=r"(t));
+   return t;
++#endif
+ }
+ inline uint64_t tick_rate() { return commpage::host_frequency(); }
+ 
+@@ -211,7 +217,11 @@ void Lock::lock() {
+       }();
+       uint64_t t0 = ticks();
+       do {
++#if defined(__x86_64__)
++        asm volatile("pause");
++#else
+         asm volatile("yield");
++#endif
+         v = s_.load(std::memory_order_relaxed);
+       } while ((v & kTid) != 0 && ticks() - t0 < kLimit);
+       continue;
+diff --git a/kernel/signals.cpp b/kernel/signals.cpp
+index 71e6cac..472f4f7 100644
+--- a/kernel/signals.cpp
++++ b/kernel/signals.cpp
+@@ -2,7 +2,9 @@
+ 
+ #include "signals.h"
+ 
++#if defined(__aarch64__)
+ #include <asm/sigcontext.h>
++#endif
+ #include <climits>
+ #include <cstdio>
+ #include <cstdint>
+@@ -371,6 +373,7 @@ struct SigActHold {
+   ~SigActHold() { g_sigact_lock.store(0, std::memory_order_release); }
+ };
+ 
++#if defined(__aarch64__)
+ fpsimd_context* find_fpsimd(mcontext_t& m) {
+   auto* p = m.__reserved;
+   auto* end = p + sizeof m.__reserved;
+@@ -383,6 +386,7 @@ fpsimd_context* find_fpsimd(mcontext_t& m) {
+   }
+   return nullptr;
+ }
++#endif
+ 
+ void sync_host_sigmask(uint32_t dmask) {
+   sigset_t add{}, del{};
+@@ -422,6 +426,10 @@ void apply_darwin_mask_to_sigset(uint32_t dmask, sigset_t* set) {
+ bool deliver_guest_signal_frame(ThreadHost* th, ucontext_t* uc, int dsig, const GuestSigAction& act,
+                                 const siginfo_t* lsi, int32_t sender_pid, uint32_t saved_dmask,
+                                 bool from_host_signal) {
++#if defined(__x86_64__)
++  (void)th; (void)uc; (void)dsig; (void)act; (void)lsi; (void)sender_pid; (void)saved_dmask; (void)from_host_signal;
++  return false;
++#else
+   if (act.handler <= 1 || !act.tramp || !vm::in_guest(act.tramp)) return false;
+   auto& m = uc->uc_mcontext;
+   uint64_t frame_sp = 0;
+@@ -509,6 +517,7 @@ bool deliver_guest_signal_frame(ThreadHost* th, ucontext_t* uc, int dsig, const
+   m.pc = act.tramp;
+   m.pstate &= ~0xf0000000ull;
+   return true;
++#endif
+ }
+ 
+ // A fault of guest code that the program catches (a JVM's implicit null checks, safepoint
+@@ -599,10 +608,16 @@ __attribute__((noinline)) void deliver_pending_guest_signal(ThreadHost* th, ucon
+     if (act.handler > 1 && act.tramp) {
+       th->has_sigsuspend_restore = 0;
+       if (can_restart && (act.flags & kDarwinSaRestart)) {
++#if defined(__x86_64__)
++        uc->uc_mcontext.gregs[REG_RIP] = static_cast<greg_t>(th->restart_pc);
++        uc->uc_mcontext.gregs[REG_RAX] = static_cast<greg_t>(th->restart_x16);
++        uc->uc_mcontext.gregs[REG_EFL] = static_cast<greg_t>(th->restart_pstate);
++#else
+         uc->uc_mcontext.pc = th->restart_pc;
+         uc->uc_mcontext.regs[0] = th->restart_x0;
+         uc->uc_mcontext.regs[16] = th->restart_x16;
+         uc->uc_mcontext.pstate = th->restart_pstate;
++#endif
+       }
+       if (deliver_guest_signal_frame(th, uc, dsig, act, &si_copy, sender_pid, restore_mask, false)) return;
+     }
+@@ -801,6 +816,12 @@ int thread_get_state_port(uint32_t port, uint32_t flavor, uint32_t* out, uint32_
+     return 5;
+   }
+   auto& m = uc->uc_mcontext;
++#if defined(__x86_64__)
++  (void)m; (void)flavor; (void)head; (void)kWords; (void)out;
++  if (temp_suspended) thread_resume_port(port);
++  *count = 0;
++  return 0;
++#else
+   if (flavor == 17) {  // ARM_NEON_STATE64: v0..v31, fpsr, fpcr, two zero pad words
+     fpsimd_context* fp = find_fpsimd(m);
+     if (!fp && uc == &th->fast_uc) {
+@@ -839,6 +860,7 @@ int thread_get_state_port(uint32_t port, uint32_t flavor, uint32_t* out, uint32_
+   memcpy(out + head, st, sizeof st);
+   *count = head + kWords;
+   return 0;
++#endif
+ }
+ 
+ namespace {
+@@ -1112,6 +1134,7 @@ ThreadHost* thread_prepare() {
+   }
+   auto* th = reinterpret_cast<ThreadHost*>(base);
+   memset(th, 0, offsetof(ThreadHost, fast_q));
++#if defined(__aarch64__)
+   th->fast_uc.uc_mcontext.fault_address = 0;
+   th->magic = ThreadHost::kMagic;
+   uint64_t x18;
+@@ -1120,6 +1143,9 @@ ThreadHost* thread_prepare() {
+   uint64_t tpidr;
+   asm volatile("mrs %0, tpidr_el0" : "=r"(tpidr));
+   th->host_tpidr = tpidr;
++#else
++  th->magic = ThreadHost::kMagic;
++#endif
+   th->host_tid = static_cast<int32_t>(gettid());
+   th->suspend_count = 0;
+   th->terminating = 0;
+@@ -1159,9 +1185,11 @@ ThreadHost* thread_prepare() {
+   // A processor without PAuth has no keys (its PAC instructions trap: isa_compat.cpp); one
+   // with them cannot run the cache with its keys on, which needs the key-control prctl
+   // (Linux 5.13, or a backport such as Android 5.10 GKI) to turn off.
++#if defined(__aarch64__)
+   if (prctl(60 /* PR_PAC_SET_ENABLED_KEYS */, 0xf, 0, 0, 0) != 0 && (getauxval(AT_HWCAP) & HWCAP_PACA))
+     fatal("the processor has pointer authentication, and its keys cannot be turned off "
+           "(PR_PAC_SET_ENABLED_KEYS needs Linux 5.13 or later, or a kernel with the backport)");
++#endif
+   return th;
+ }
+ 
+@@ -1320,6 +1348,10 @@ bool is_branch(uint32_t i) {
+ }
+ 
+ bool probe_hit(ucontext_t* uc) {
++#if defined(__x86_64__)
++  (void)uc;
++  return false;
++#else
+   auto& m = uc->uc_mcontext;
+   // The configured addresses are immutable while guest threads run. Don't
+   // turn an unrelated breakpoint into a retry if the probe happens to be busy.
+@@ -1412,6 +1444,7 @@ bool probe_hit(ucontext_t* uc) {
+     }
+   }
+   return false;
++#endif
+ }
+ 
+ namespace {
+@@ -1539,6 +1572,13 @@ void identify_tweak_culprit(uint64_t pc, uint64_t lr, uint64_t fp) {
+ }  // namespace
+ 
+ void crash_report(int sig, siginfo_t* si, ucontext_t* uc, const char* why) {
++#if defined(__x86_64__)
++  auto& g = uc->uc_mcontext.gregs;
++  logf("ikernel: %s [%d] %s (sig %d code %d) at rip %#llx rsp %#llx addr %#llx",
++       g_exe_path, proc::self_pid(), why, sig, si->si_code,
++       (unsigned long long)g[REG_RIP], (unsigned long long)g[REG_RSP],
++       (unsigned long long)reinterpret_cast<uint64_t>(si->si_addr));
++#else
+   auto& m = uc->uc_mcontext;
+   if (sig == SIGTRAP || sig == SIGSEGV) kevent::dump_recent();
+   logf("ikernel: guest %s (%s pid %d): signal %d code %d pc %#llx lr %#llx sp %#llx fault %#llx", why,
+@@ -1557,11 +1597,16 @@ void crash_report(int sig, siginfo_t* si, ucontext_t* uc, const char* why) {
+   log_guest_frames(m.regs[29]);
+   identify_tweak_culprit(m.pc, m.regs[30], m.regs[29]);
+   log_crash_messages();
++#endif
+ }
+ 
+ // Apple implementation-defined system registers some cache code touches; emulated
+ // here because the host CPU has none of them.
+ bool emulate_sysreg(ucontext_t* uc) {
++#if defined(__x86_64__)
++  (void)uc;
++  return false;
++#else
+   auto& m = uc->uc_mcontext;
+   uint32_t insn;
+   memcpy(&insn, reinterpret_cast<void*>(m.pc), 4);
+@@ -1584,11 +1629,15 @@ bool emulate_sysreg(ucontext_t* uc) {
+   if (read && rt != 31) m.regs[rt] = value;
+   m.pc += 4;
+   return true;
++#endif
+ }
+ 
+ // kDumpSignal. The thread the process's signal reaches sends it on to each of the others,
+ // one at a time so that their lines do not mix, and then answers for itself.
+ void dump_guest_threads(siginfo_t* si, ucontext_t* uc) {
++#if defined(__x86_64__)
++  (void)si; (void)uc;
++#else
+   int saved = errno;
+   int self = static_cast<int>(gettid());
+   if (si->si_code == SI_USER) {
+@@ -1623,6 +1672,7 @@ void dump_guest_threads(siginfo_t* si, ucontext_t* uc) {
+     log_guest_frames(m.regs[29]);
+   }
+   errno = saved;
++#endif
+ }
+ 
+ }  // namespace
+@@ -1641,6 +1691,10 @@ extern "C" void idroid_fast_svc_dispatch(ThreadHost* th, ucontext_t* uc) {
+ }
+ 
+ bool try_heal_zero_x18_tsd_fault(ucontext_t* uc, uint64_t faddr, uint64_t tsd) {
++#if defined(__x86_64__)
++  (void)uc; (void)faddr; (void)tsd;
++  return false;
++#else
+   if (!uc || !tsd || uc->uc_mcontext.regs[18] != 0 || faddr >= 0x1000) return false;
+   const uint64_t pc = uc->uc_mcontext.pc;
+   if ((pc & 3) || !vm::range_in_guest(pc, 4)) return false;
+@@ -1691,11 +1745,16 @@ bool try_heal_zero_x18_tsd_fault(ucontext_t* uc, uint64_t faddr, uint64_t tsd) {
+     if ((prev & 31) == cur_reg) break;
+   }
+   return false;
++#endif
+ }
+ 
+ extern "C" void idroid_signal_dispatch(int sig, siginfo_t* si, void* ctx) {
+   auto* uc = static_cast<ucontext_t*>(ctx);
++#if defined(__x86_64__)
++  uint64_t pc = static_cast<uint64_t>(uc->uc_mcontext.gregs[REG_RIP]);
++#else
+   uint64_t pc = uc->uc_mcontext.pc;
++#endif
+   if (sig == kDumpSignal) {
+     dump_guest_threads(si, uc);
+     return;
+@@ -1784,10 +1843,19 @@ extern "C" void idroid_signal_dispatch(int sig, siginfo_t* si, void* ctx) {
+   if ((sig == SIGSEGV || sig == SIGBUS) &&
+       pc >= reinterpret_cast<uint64_t>(idroid_guest_word_fault_lo) &&
+       pc < reinterpret_cast<uint64_t>(idroid_guest_word_fault_hi)) {
++#if defined(__x86_64__)
++    uc->uc_mcontext.gregs[REG_RIP] = static_cast<greg_t>(reinterpret_cast<uint64_t>(idroid_guest_word_recover));
++#else
+     uc->uc_mcontext.pc = reinterpret_cast<uint64_t>(idroid_guest_word_recover);
++#endif
+     return;
+   }
+   if (!vm::in_guest(pc)) {
++#if defined(__x86_64__)
++    logf("ikernel: host fault signal %d rip %#llx rsp %#llx addr %#llx (%s)", sig,
++         (unsigned long long)pc, (unsigned long long)uc->uc_mcontext.gregs[REG_RSP],
++         (unsigned long long)reinterpret_cast<uint64_t>(si->si_addr), g_exe_path);
++#else
+     // A fault in the kernel itself: report and die with the default action.
+     logf("ikernel: host fault signal %d pc %#llx lr %#llx addr %#llx (%s)", sig, (unsigned long long)pc,
+          (unsigned long long)uc->uc_mcontext.regs[30],
+@@ -1816,6 +1884,7 @@ extern "C" void idroid_signal_dispatch(int sig, siginfo_t* si, void* ctx) {
+       }
+       kevent::dump_recent();
+     }
++#endif
+     signal(sig, SIG_DFL);
+     return;
+   }
+@@ -1834,8 +1903,39 @@ extern "C" void idroid_signal_dispatch(int sig, siginfo_t* si, void* ctx) {
+       return;
+     }
+     case SIGILL:
++#if defined(__x86_64__)
++      if (vm::range_in_guest(pc, 2)) {
++        const auto* insn = reinterpret_cast<const uint8_t*>(pc);
++        if (insn[0] == 0x0F && insn[1] == 0x0B) {
++          ThreadHost* th = current_thread();
++          if (th) call_enter(th, uc);
++          trap::dispatch(uc);
++          uc->uc_mcontext.gregs[REG_RIP] = static_cast<greg_t>(pc + 2);
++          if (th) {
++            call_leave(th, uc);
++            apply_darwin_mask_to_sigset(th->guest_sigmask, &uc->uc_sigmask);
++          }
++          return;
++        }
++        if (vm::range_in_guest(pc, 8) && insn[0] == 0x0F && insn[1] == 0x01 && ((insn[2] >> 3) & 7) == 1) {
++          uint8_t mod = (insn[2] >> 6) & 3;
++          uint8_t rm = insn[2] & 7;
++          size_t ilen = (rm == 4) ? 4 : 3;
++          int64_t disp = 0;
++          if (mod == 1) { disp = static_cast<int8_t>(insn[ilen]); ilen += 1; }
++          else if (mod == 2) { int32_t d32 = 0; memcpy(&d32, insn + ilen, 4); disp = d32; ilen += 4; }
++          uint64_t base_reg = (rm == 4) ? static_cast<uint64_t>(uc->uc_mcontext.gregs[REG_RSP])
++                                        : static_cast<uint64_t>(uc->uc_mcontext.gregs[REG_RBP]);
++          uint64_t addr = static_cast<uint64_t>(static_cast<int64_t>(base_reg) + disp);
++          if (vm::range_in_guest(addr, 10)) memset(reinterpret_cast<void*>(addr), 0, 10);
++          uc->uc_mcontext.gregs[REG_RIP] = static_cast<greg_t>(pc + ilen);
++          return;
++        }
++      }
++#else
+       if (si->si_code == ILL_ILLOPC && isa_compat::emulate(uc)) return;
+       if (emulate_sysreg(uc)) return;
++#endif
+       if (deliver_guest_fault(sig, si, uc)) return;
+       crash_report(sig, si, uc, "illegal instruction");
+       break;
+@@ -1940,14 +2040,22 @@ void poke_add(uint64_t addr, uint32_t insn) {
+ // Do not copy a half-restored instruction or another thread's held flag into a child.
+ void probes_before_fork() {
+   if (!g_nprobes && !g_npokes) return;
++#if defined(__x86_64__)
++  while (g_probe_busy.test_and_set(std::memory_order_acquire)) asm volatile("pause");
++#else
+   while (g_probe_busy.test_and_set(std::memory_order_acquire)) asm volatile("yield");
++#endif
+ }
+ void probes_after_fork() {
+   if (g_nprobes || g_npokes) g_probe_busy.clear(std::memory_order_release);
+ }
+ 
+ void probes_arm() {
++#if defined(__x86_64__)
++  while (g_probe_busy.test_and_set(std::memory_order_acquire)) asm volatile("pause");
++#else
+   while (g_probe_busy.test_and_set(std::memory_order_acquire)) asm volatile("yield");
++#endif
+   ReleaseProbe release;
+   for (int k = 0; k < g_npokes; ++k)
+     logf("ikernel: poke %#llx = %#x: %s", (unsigned long long)g_pokes[k].addr, g_pokes[k].insn,
+@@ -2158,6 +2266,11 @@ int guest_sigaltstack(ThreadHost* th, uint64_t nss_addr, uint64_t oss_addr) {
+ }
+ 
+ bool guest_sigreturn(ThreadHost* th, ucontext_t* uc, uint64_t uctx_addr, int infostyle, int* err_out) {
++#if defined(__x86_64__)
++  (void)th; (void)uc; (void)uctx_addr; (void)infostyle;
++  *err_out = 0;
++  return false;
++#else
+   *err_out = 0;
+   if (uctx_addr == 0) {
+     uint32_t style = static_cast<uint32_t>(infostyle);
+@@ -2207,6 +2320,7 @@ bool guest_sigreturn(ThreadHost* th, ucontext_t* uc, uint64_t uctx_addr, int inf
+   }
+   sync_host_sigmask(restored_mask);
+   return true;
++#endif
+ }
+ 
+ bool guest_signal_is_caught(int dsig) {
+diff --git a/kernel/signals.h b/kernel/signals.h
+index d38d068..a79fa1a 100644
+--- a/kernel/signals.h
++++ b/kernel/signals.h
+@@ -89,6 +89,7 @@ struct ThreadHost {
+   int32_t nice_delta;
+   int32_t nice_lock;
+ };
++#if defined(__aarch64__)
+ static_assert(__builtin_offsetof(ThreadHost, host_x18) == 8);
+ static_assert(__builtin_offsetof(ThreadHost, host_tpidr) == 48);
+ static_assert(__builtin_offsetof(ThreadHost, tmp_x15) == 64);
+@@ -104,6 +105,7 @@ static_assert(__builtin_offsetof(mcontext_t, regs) == 8);
+ static_assert(__builtin_offsetof(mcontext_t, sp) == 256);
+ static_assert(__builtin_offsetof(mcontext_t, pc) == 264);
+ static_assert(__builtin_offsetof(mcontext_t, pstate) == 272);
++#endif
+ static_assert(sizeof(ThreadHost) <= ThreadHost::kAltStackOffset);
+ 
+ // Sets up the calling host thread to run guest code: alternate stack with its
+diff --git a/kernel/threads.cpp b/kernel/threads.cpp
+index 106e87e..a3c55dd 100644
+--- a/kernel/threads.cpp
++++ b/kernel/threads.cpp
+@@ -597,11 +597,23 @@ bool wq_start_regs(Worker* w, uint32_t flags, GuestRegs* r) {
+ 
+ void restart(trap::Ctx& c, const GuestRegs& r) {
+   auto& m = c.uc->uc_mcontext;
++#if defined(__x86_64__)
++  m.gregs[REG_RDI] = static_cast<greg_t>(r.x[0]);
++  m.gregs[REG_RSI] = static_cast<greg_t>(r.x[1]);
++  m.gregs[REG_RDX] = static_cast<greg_t>(r.x[2]);
++  m.gregs[REG_RCX] = static_cast<greg_t>(r.x[3]);
++  m.gregs[REG_R8]  = static_cast<greg_t>(r.x[4]);
++  m.gregs[REG_R9]  = static_cast<greg_t>(r.x[5]);
++  m.gregs[REG_RSP] = static_cast<greg_t>(r.sp);
++  m.gregs[REG_RIP] = static_cast<greg_t>(r.pc);
++  (void)syscall(SYS_arch_prctl, 0x1001 /* ARCH_SET_GS */, r.x18);
++#else
+   for (int i = 0; i < 31; ++i) m.regs[i] = 0;
+   for (int i = 0; i < 8; ++i) m.regs[i] = r.x[i];
+   m.regs[18] = r.x18;
+   m.sp = r.sp;
+   m.pc = r.pc;
++#endif
+   c.th->tsd = r.x18;
+   *reinterpret_cast<uint32_t*>(r.x18 + g_reg.mach_thread_self_offset) = c.th->thread_port;
+ }
+diff --git a/kernel/trap.cpp b/kernel/trap.cpp
+index 9cd3bc9..133a922 100644
+--- a/kernel/trap.cpp
++++ b/kernel/trap.cpp
+@@ -4,6 +4,7 @@
+ 
+ #include <atomic>
+ #include <signal.h>
++#include <sys/syscall.h>
+ #include <unistd.h>
+ 
+ #include <cstdio>
+@@ -23,6 +24,11 @@ namespace {
+ // The guest's return addresses: lr, then the frame-pointer chain (frames are in guest
+ // memory, which is this process's memory).
+ void log_frames(int tid, const ucontext_t* uc) {
++#if defined(__x86_64__)
++  logf("[%d]   from %#llx rsp %#llx", tid,
++       (unsigned long long)uc->uc_mcontext.gregs[REG_RIP],
++       (unsigned long long)uc->uc_mcontext.gregs[REG_RSP]);
++#else
+   char buf[1024];
+   int n = snprintf(buf, sizeof buf, "[%d]   from %#llx lr %#llx", tid, (unsigned long long)uc->uc_mcontext.pc,
+                    (unsigned long long)uc->uc_mcontext.regs[30]);
+@@ -36,6 +42,7 @@ void log_frames(int tid, const ucontext_t* uc) {
+     fp = f[0];
+   }
+   logf("%s", buf);
++#endif
+ }
+ 
+ }  // namespace
+@@ -55,9 +62,48 @@ static void call(ucontext_t* uc) {
+   // Probes go in once the program is past its start (dyld maps over the cache's pages).
+   probe_tick();
+   Ctx c{uc, current_thread()};
+-  // Looking at the clock costs a third of the shortest traps: each thread does it at its first
+-  // one and then at every 16th.
+   if (c.th && (c.th->traps++ & 15) == 0) commpage::quiescent_tick();
++#if defined(__x86_64__)
++  auto& g = uc->uc_mcontext.gregs;
++  const uint32_t raw = static_cast<uint32_t>(g[REG_RAX]);
++  const uint32_t cls = (raw >> 24) & 0xFFu;
++  const int n_raw = static_cast<int>(raw & 0x00FFFFFFu);
++  uint64_t a[9] = {
++      static_cast<uint64_t>(g[REG_RDI]), static_cast<uint64_t>(g[REG_RSI]),
++      static_cast<uint64_t>(g[REG_RDX]), static_cast<uint64_t>(g[REG_R10]),
++      static_cast<uint64_t>(g[REG_R8]),  static_cast<uint64_t>(g[REG_R9]),
++      0, 0, 0};
++  if (cls == 3u) {  // DARWIN_SYSCALL_CLASS_MDEP
++    if (n_raw == 3) {  // thread_fast_set_cthread_self64
++      if (c.th) c.th->tsd = a[0];
++      (void)syscall(SYS_arch_prctl, 0x1001 /* ARCH_SET_GS */, a[0]);
++    }
++    g[REG_RAX] = 0;
++    g[REG_EFL] &= ~1ll;
++    return;
++  }
++  if (cls == 1u) {  // DARWIN_SYSCALL_CLASS_MACH
++    uint64_t kr = mach(c, n_raw, a);
++    g[REG_RAX] = static_cast<greg_t>(kr);
++    return;
++  }
++  int n = n_raw;
++  if (n == 0) {
++    n = static_cast<int>(a[0]);
++    for (int i = 0; i < 8; ++i) a[i] = a[i + 1];
++    a[8] = 0;
++  }
++  Sys r = bsd(c, n, a);
++  if (r.err != 0) {
++    g[REG_RAX] = static_cast<greg_t>(r.err);
++    g[REG_EFL] |= 1ll;  // RFLAGS.CF = 1
++  } else {
++    g[REG_RAX] = static_cast<greg_t>(r.v0);
++    g[REG_RDX] = static_cast<greg_t>(r.v1);
++    g[REG_EFL] &= ~1ll;  // RFLAGS.CF = 0
++  }
++  return;
++#else
+   uint64_t* x = c.x();
+   uint64_t num = x[16];
+   // The ARM time traps use a 32-bit call number in w16. The guest never sleeps.
+@@ -171,6 +217,7 @@ static void call(ucontext_t* uc) {
+     x[1] = r.v1;
+     uc->uc_mcontext.pstate &= ~kCarry;
+   }
++#endif
+ }
+ 
+ // Every system call of the guest. A thread of a process that ends, by another one's doing, neither
+diff --git a/kernel/trap.h b/kernel/trap.h
+index 58d2326..a2b2a2e 100644
+--- a/kernel/trap.h
++++ b/kernel/trap.h
+@@ -10,6 +10,7 @@
+ #pragma once
+ #include <cstddef>
+ #include <cstdint>
++#include <sys/types.h>
+ #include <ucontext.h>
+ 
+ namespace idroid {
+@@ -21,7 +22,11 @@ namespace idroid::trap {
+ struct Ctx {
+   ucontext_t* uc;
+   ThreadHost* th;
++#if defined(__x86_64__)
++  uint64_t* x() { return reinterpret_cast<uint64_t*>(uc->uc_mcontext.gregs); }
++#else
+   uint64_t* x() { return reinterpret_cast<uint64_t*>(uc->uc_mcontext.regs); }
++#endif
+ };
+ 
+ // A BSD result: err == 0 -> v0 (and v1 for the calls that return two values).
