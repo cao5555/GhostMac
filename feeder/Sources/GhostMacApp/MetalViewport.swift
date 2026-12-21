@@ -96,6 +96,9 @@ final class EmbeddedPanelLink {
     func stop() {
         running = false
         writeLock.lock()
+        onFrame = nil
+        onCursorImg = nil
+        onCursorPos = nil
         if sockFd >= 0 {
             Darwin.shutdown(sockFd, SHUT_RDWR)
             Darwin.close(sockFd)
@@ -264,6 +267,26 @@ final class EmbeddedMetalNSView: NSView {
     var onMouseCaptureChanged: ((Bool) -> Void)?
 
     var link: EmbeddedPanelLink?
+    private var isTornDown = false
+
+    deinit {
+        isTornDown = true
+        if hiddenHostCursor {
+            DispatchQueue.main.async { NSCursor.unhide() }
+        }
+    }
+
+    func tearDown() {
+        lock.lock()
+        isTornDown = true
+        lock.unlock()
+        link?.stop()
+        link = nil
+        if hiddenHostCursor {
+            NSCursor.unhide()
+            hiddenHostCursor = false
+        }
+    }
 
     override init(frame: NSRect) {
         let dev = MTLCreateSystemDefaultDevice()!
@@ -350,9 +373,13 @@ final class EmbeddedMetalNSView: NSView {
 
     private func draw() {
         lock.lock()
+        if isTornDown { lock.unlock(); return }
         guard let t = scanTex else { lock.unlock(); return }
         let ct = curTex; let cv = curVis; let cr = curRect
+        let suppress = suppressCursorUntilPointer
+        let seenPtr = hasSeenPointerActivity
         lock.unlock()
+        if Thread.isMainThread && window == nil { return }
         autoreleasepool {
             guard let d = mLayer.nextDrawable(), let cb = queue.makeCommandBuffer() else { return }
             let rp = MTLRenderPassDescriptor()
@@ -363,7 +390,7 @@ final class EmbeddedMetalNSView: NSView {
             enc.setRenderPipelineState(bgPipe)
             enc.setFragmentTexture(t, index: 0)
             enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
-            if cv && (!suppressCursorUntilPointer || hasSeenPointerActivity), let c = ct {
+            if cv && (!suppress || seenPtr), let c = ct {
                 var u = cr
                 enc.setRenderPipelineState(curPipe)
                 enc.setVertexBytes(&u, length: MemoryLayout<SIMD4<Float>>.size, index: 0)
@@ -471,7 +498,6 @@ struct MetalViewportRepresentable: NSViewRepresentable {
     }
 
     static func dismantleNSView(_ nsView: EmbeddedMetalNSView, coordinator: ()) {
-        nsView.link?.stop()
-        nsView.link = nil
+        nsView.tearDown()
     }
 }

@@ -45,6 +45,19 @@ final class DetachedVMWindowController: NSObject, NSWindowDelegate {
             winState: winState,
             onToggleFullScreen: { [weak window] in
                 window?.toggleFullScreen(nil)
+            },
+            onShutDownAndClose: { [weak self, weak window] in
+                store.shutDownVM(vm)
+                if let w = window {
+                    if w.styleMask.contains(.fullScreen) {
+                        w.toggleFullScreen(nil)
+                    }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                        w.close()
+                        self?.windows.removeValue(forKey: vm.id)
+                        self?.states.removeValue(forKey: vm.id)
+                    }
+                }
             }
         )
         window.contentView = NSHostingView(rootView: rootView)
@@ -77,6 +90,7 @@ struct DetachedVMDisplayView: View {
     @ObservedObject var store: VMStore
     @ObservedObject var winState: DetachedWindowState
     let onToggleFullScreen: () -> Void
+    let onShutDownAndClose: () -> Void
 
     var body: some View {
         ZStack(alignment: .top) {
@@ -124,7 +138,7 @@ struct DetachedVMDisplayView: View {
                     .foregroundStyle(.white)
 
                     Button {
-                        store.shutDownVM(vm)
+                        onShutDownAndClose()
                     } label: {
                         Label("Shut Down", systemImage: "power")
                             .font(.caption.weight(.medium))
