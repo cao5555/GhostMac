@@ -29,6 +29,7 @@ var kernelPath: String?
 var initrdPath: String?
 var cmdline = "console=hvc0 root=/dev/vda1 rw"
 var sharePath: String?
+var roShares: [(String, String)] = []
 var cpus = 4
 var ramGB = 4
 var checkOnly = false
@@ -43,6 +44,11 @@ while i < args.count {
     case "--initrd": guard i + 1 < args.count else { usage() }; initrdPath = args[i + 1]; i += 2
     case "--cmdline": guard i + 1 < args.count else { usage() }; cmdline = args[i + 1]; i += 2
     case "--share": guard i + 1 < args.count else { usage() }; sharePath = args[i + 1]; i += 2
+    case "--ro-share":
+        guard i + 1 < args.count else { usage() }
+        let parts = args[i + 1].split(separator: ":", maxSplits: 1)
+        if parts.count == 2 { roShares.append((String(parts[0]), String(parts[1]))) }
+        i += 2
     case "--cpus": guard i + 1 < args.count else { usage() }; cpus = Int(args[i + 1]) ?? 4; i += 2
     case "--ram-gb": guard i + 1 < args.count else { usage() }; ramGB = Int(args[i + 1]) ?? 4; i += 2
     default: usage()
@@ -118,6 +124,13 @@ if let hostDir = sharePath {
     hostFS.share = dirShare
     fsDevices.append(hostFS)
     fputs("[rosetta-vz] Attached virtiofs tag='hostshare' -> \(hostDir)\n", stderr)
+}
+for (tag, dir) in roShares {
+    let dirShare = VZSingleDirectoryShare(directory: VZSharedDirectory(url: URL(fileURLWithPath: dir), readOnly: true))
+    let fs = VZVirtioFileSystemDeviceConfiguration(tag: tag)
+    fs.share = dirShare
+    fsDevices.append(fs)
+    fputs("[rosetta-vz] Attached virtiofs tag='\(tag)' (ro) -> \(dir)\n", stderr)
 }
 config.directorySharingDevices = fsDevices
 

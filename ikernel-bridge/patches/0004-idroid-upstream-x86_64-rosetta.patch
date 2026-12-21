@@ -64,7 +64,7 @@ index 8d7920f..a8bc72d 100644
    auto real_create =
        reinterpret_cast<int (*)(void*, void*, void*, void*, void*, void*, void*)>(active.create_session);
 diff --git a/kernel/bsd.cpp b/kernel/bsd.cpp
-index 6303dd6..7d2a11e 100644
+index 6303dd6..f34a87d 100644
 --- a/kernel/bsd.cpp
 +++ b/kernel/bsd.cpp
 @@ -3596,6 +3596,7 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
@@ -75,6 +75,38 @@ index 6303dd6..7d2a11e 100644
        if (!vm::range_in_guest(a[0], 8)) return Sys::fail(d::EFAULT_);
        memcpy(gp<uint8_t>(a[0]), &loader::g_cache.base, 8);
        return Sys::ok();
+@@ -3861,10 +3862,10 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
+         memcpy(&threads::g_reg.dispatchqueue_offset, gp<uint8_t>(a[3]) + 8, 8);
+       }
+       set_dispatchqueue_offset(threads::g_reg.dispatchqueue_offset);
+-      if (a[3] && a[4] >= 56) {
++      if (a[3] && a[4] >= 24 && vm::range_in_guest(a[3], a[4])) {
+         uint8_t* data = gp<uint8_t>(a[3]);
+-        memcpy(&threads::g_reg.tsd_offset, data + 24, 4);
+-        memcpy(&threads::g_reg.mach_thread_self_offset, data + 32, 4);
++        if (a[4] >= 28) memcpy(&threads::g_reg.tsd_offset, data + 24, 4);
++        if (a[4] >= 36) memcpy(&threads::g_reg.mach_thread_self_offset, data + 32, 4);
+         // main_qos: the main thread's QoS as a pthread priority (1 << (8 + class - 1), the
+         // relative priority 0xff). As XNU starts it: user-interactive (class 6) where the
+         // process was spawned as an app, otherwise the legacy class (4: qos_class_main() is then
+@@ -3872,13 +3873,15 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
+         const bool app = proc::spawned_as_app();
+         uint64_t main_qos = 1u << (8 + (app ? 6 : 4) - 1) | 0xff, hint = 0x16f000000ull;
+         memcpy(data + 16, &main_qos, 8);
+-        memcpy(data + 40, &hint, 8);   // stack_addr_hint
++        if (a[4] >= 48) memcpy(data + 40, &hint, 8);   // stack_addr_hint
+         uint32_t policy = 0x100 | 0;   // ulock-based mutexes, first-fit
+-        memcpy(data + 48, &policy, 4);
++        if (a[4] >= 52) memcpy(data + 48, &policy, 4);
+         // An app's main thread draws its frames: the GPU's host gives it the frame's
+         // performance hint (gpu.h).
+         if (app) gpu::frame_thread();
+       }
++      if (threads::g_reg.tsd_offset == 0) threads::g_reg.tsd_offset = 0xe0;
++      if (threads::g_reg.mach_thread_self_offset == 0) threads::g_reg.mach_thread_self_offset = 0x18;
+       threads::registered();
+       // FINEPRIO | BSDTHREADCTL | SETSELF | QOS_MAINTENANCE | DISPATCHFUNC | KEVENT |
+       // QOS_DEFAULT (no WORKLOOP: libdispatch then delivers events with kevent threads)
 diff --git a/kernel/bsd_fs.cpp b/kernel/bsd_fs.cpp
 index 0439473..88bf78a 100644
 --- a/kernel/bsd_fs.cpp
@@ -452,6 +484,313 @@ index 0000000..bae7bcb
 +    .size idroid_guest_cas32, .-idroid_guest_cas32
 +
 +    .section .note.GNU-stack,"",@progbits
+diff --git a/kernel/gpu.cpp b/kernel/gpu.cpp
+index c6790a9..9f932ce 100644
+--- a/kernel/gpu.cpp
++++ b/kernel/gpu.cpp
+@@ -12,6 +12,9 @@
+ #include <sys/socket.h>
+ #include <sys/stat.h>
+ #include <sys/un.h>
++#include <netinet/in.h>
++#include <netinet/tcp.h>
++#include <arpa/inet.h>
+ #include <sys/syscall.h>
+ #include <unistd.h>
+ 
+@@ -20,6 +23,7 @@
+ #include <initializer_list>
+ #include <map>
+ #include <mutex>
++#include <unordered_map>
+ #include <new>
+ #include <string_view>
+ 
+@@ -321,7 +325,48 @@ void note_call(uint32_t selector, int32_t result, uint64_t now_us, uint64_t us)
+        report.submits_us / 1e3, getpid(), report.longest_selector, (unsigned long long)report.failed);
+ }
+ 
++bool is_tcp_host() {
++  return g_host.size() > 4 && g_host.compare(0, 4, "tcp:") == 0;
++}
++
++uint64_t read_nd_resource(const char* path) {
++  FILE* f = fopen(path, "r");
++  if (!f) return 0;
++  unsigned long long v = 0;
++  const bool ok = fscanf(f, "%llx", &v) == 1;
++  fclose(f);
++  return ok ? static_cast<uint64_t>(v) : 0;
++}
++
++uint64_t region_phys_base() {
++  return 0;
++}
++
++int make_host_socket() {
++  if (is_tcp_host()) {
++    int fd = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
++    if (fd >= 0) {
++      int nodelay = 1;
++      setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &nodelay, sizeof nodelay);
++    }
++    return fd;
++  }
++  return socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
++}
++
+ bool connect_host(int fd) {
++  if (is_tcp_host()) {
++    const std::string spec = g_host.substr(4);
++    const size_t colon = spec.rfind(':');
++    if (colon == std::string::npos) return false;
++    const std::string ip = spec.substr(0, colon);
++    const int port = atoi(spec.c_str() + colon + 1);
++    sockaddr_in addr{};
++    addr.sin_family = AF_INET;
++    addr.sin_port = htons(static_cast<uint16_t>(port));
++    if (inet_pton(AF_INET, ip.c_str(), &addr.sin_addr) != 1) return false;
++    return connect(fd, reinterpret_cast<sockaddr*>(&addr), sizeof addr) == 0;
++  }
+   sockaddr_un addr{};
+   addr.sun_family = AF_UNIX;
+   const size_t len = g_host.size();
+@@ -331,19 +376,173 @@ bool connect_host(int fd) {
+                  static_cast<socklen_t>(offsetof(sockaddr_un, sun_path) + len)) == 0;
+ }
+ 
++constexpr uint32_t kShmRpcUpgradeMagic = 0x53484D31u;  // "SHM1"
++constexpr uint32_t kShmRpcSlots = 64;
++struct ShmRpcSlot {
++  std::atomic<uint32_t> state;  // 0=FREE, 1=IDLE, 2=REQ_READY, 3=REP_READY, 4=CLOSED
++  uint32_t req_len;
++  uint32_t rep_len;
++  uint32_t pad;
++  uint8_t req_buf[128 * 1024 - 16];
++  uint8_t rep_buf[128 * 1024];
++};
++static_assert(sizeof(ShmRpcSlot) == 256 * 1024);
++
++ShmRpcSlot* g_shm_rpc_slots = nullptr;
++std::mutex g_shm_fd_lock;
++std::unordered_map<int, int> g_shm_fd_slot;
++
++ShmRpcSlot* shm_rpc_slots() {
++  static std::once_flag once;
++  std::call_once(once, []() {
++    const char* env = getenv("IDROID_GPULINK_SHM");
++    if (!env || !*env || env[0] == '0') return;
++    int fd = ::open("/dev/mactouch_surface", O_RDWR | O_CLOEXEC);
++    if (fd < 0) return;
++    void* p = mmap(nullptr, kShmRpcSlots * sizeof(ShmRpcSlot), PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
++    ::close(fd);
++    if (p != MAP_FAILED) {
++      g_shm_rpc_slots = static_cast<ShmRpcSlot*>(p);
++    }
++  });
++  return g_shm_rpc_slots;
++}
++
++int get_fd_shm_slot(int fd) {
++  std::lock_guard<std::mutex> hold(g_shm_fd_lock);
++  auto it = g_shm_fd_slot.find(fd);
++  return it == g_shm_fd_slot.end() ? -1 : it->second;
++}
++
++void set_fd_shm_slot(int fd, int slot) {
++  std::lock_guard<std::mutex> hold(g_shm_fd_lock);
++  if (slot < 0) g_shm_fd_slot.erase(fd);
++  else g_shm_fd_slot[fd] = slot;
++}
++
++static bool tcp_send_exact(int fd, const void* src, size_t len);
++static bool tcp_recv_exact(int fd, void* dst, size_t len);
++
+ int dial() {
+-  int fd = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
++  int fd = make_host_socket();
+   if (fd >= 0 && !connect_host(fd)) {
+     ::close(fd);
+     return -1;
+   }
++  if (fd >= 0 && is_tcp_host()) {
++    set_fd_shm_slot(fd, -1);
++    if (shm_rpc_slots() != nullptr) {
++      uint32_t magic = kShmRpcUpgradeMagic;
++      int32_t assigned = -1;
++      if (tcp_send_exact(fd, &magic, sizeof magic) && tcp_recv_exact(fd, &assigned, sizeof assigned) &&
++          assigned >= 0 && assigned < static_cast<int32_t>(kShmRpcSlots)) {
++        set_fd_shm_slot(fd, assigned);
++      }
++    }
++  }
+   return fd;
+ }
+ 
++static bool tcp_send_exact(int fd, const void* src, size_t len) {
++  auto* p = static_cast<const uint8_t*>(src);
++  while (len > 0) {
++    ssize_t n;
++    do n = send(fd, p, len, MSG_NOSIGNAL);
++    while (n < 0 && errno == EINTR && !thread_ending());
++    if (n <= 0) return false;
++    p += n;
++    len -= static_cast<size_t>(n);
++  }
++  return true;
++}
++
++static bool tcp_recv_exact(int fd, void* dst, size_t len) {
++  auto* p = static_cast<uint8_t*>(dst);
++  while (len > 0) {
++    ssize_t n;
++    do n = recv(fd, p, len, 0);
++    while (n < 0 && errno == EINTR && !thread_ending());
++    if (n <= 0) return false;
++    p += n;
++    len -= static_cast<size_t>(n);
++  }
++  return true;
++}
++
+ // One request and its reply. The reply's bytes past its header land in `bytes`, a file it
+ // carries in *passed.
+ bool exchange(int fd, const gpulink::Request& rq, const void* struct_in, gpulink::Reply& rp,
+               std::vector<uint8_t>& bytes, int* passed = nullptr) {
++  if (is_tcp_host()) {
++    const int shm_idx = get_fd_shm_slot(fd);
++    if (shm_idx >= 0 && g_shm_rpc_slots != nullptr) {
++      ShmRpcSlot* slot = &g_shm_rpc_slots[shm_idx];
++      const uint32_t total = static_cast<uint32_t>(sizeof rq + rq.struct_in_size);
++      if (total > sizeof(slot->req_buf)) return false;
++      memcpy(slot->req_buf, &rq, sizeof rq);
++      if (rq.struct_in_size) memcpy(slot->req_buf + sizeof rq, struct_in, rq.struct_in_size);
++      slot->req_len = total;
++      slot->state.store(2, std::memory_order_release);
++      uint32_t spins = 0;
++      for (;;) {
++        uint32_t st = slot->state.load(std::memory_order_acquire);
++        if (st == 3) break;
++        if (st == 4 || st == 0) return false;
++        if (spins < 1500) {
++          ++spins;
++          sched_yield();
++        } else {
++          usleep(50);
++        }
++      }
++      const uint32_t reply_len = slot->rep_len;
++      if (reply_len < sizeof rp || reply_len > sizeof rp + gpulink::kStructMax || reply_len > sizeof(slot->rep_buf)) {
++        slot->state.store(1, std::memory_order_release);
++        return false;
++      }
++      memcpy(&rp, slot->rep_buf, sizeof rp);
++      const size_t extra = reply_len - sizeof rp;
++      if (extra != rp.struct_out_size || rp.scalars_out > gpulink::kScalars) {
++        slot->state.store(1, std::memory_order_release);
++        return false;
++      }
++      bytes.resize(extra);
++      if (extra) memcpy(bytes.data(), slot->rep_buf + sizeof rp, extra);
++      slot->state.store(1, std::memory_order_release);
++      if (passed) {
++        if (rq.op == gpulink::kOpen) {
++          *passed = ::open("/dev/mactouch_region", O_RDWR | O_CLOEXEC);
++        } else if (rq.op == gpulink::kSurfaceRam) {
++          *passed = ::open("/dev/mactouch_surface", O_RDWR | O_CLOEXEC);
++        } else {
++          *passed = -1;
++        }
++      }
++      return true;
++    }
++    const uint32_t total = static_cast<uint32_t>(sizeof rq + rq.struct_in_size);
++    if (!tcp_send_exact(fd, &total, sizeof total)) return false;
++    if (!tcp_send_exact(fd, &rq, sizeof rq)) return false;
++    if (rq.struct_in_size && !tcp_send_exact(fd, struct_in, rq.struct_in_size)) return false;
++    uint32_t reply_len = 0;
++    if (!tcp_recv_exact(fd, &reply_len, sizeof reply_len)) return false;
++    if (reply_len < sizeof rp || reply_len > sizeof rp + gpulink::kStructMax) return false;
++    if (!tcp_recv_exact(fd, &rp, sizeof rp)) return false;
++    const size_t extra = reply_len - sizeof rp;
++    if (extra != rp.struct_out_size || rp.scalars_out > gpulink::kScalars) return false;
++    bytes.resize(extra);
++    if (extra && !tcp_recv_exact(fd, bytes.data(), extra)) return false;
++    if (passed) {
++      if (rq.op == gpulink::kOpen) {
++        *passed = ::open("/dev/mactouch_region", O_RDWR | O_CLOEXEC);
++      } else if (rq.op == gpulink::kSurfaceRam) {
++        *passed = ::open("/dev/mactouch_surface", O_RDWR | O_CLOEXEC);
++      } else {
++        *passed = -1;
++      }
++    }
++    return true;
++  }
+   iovec out[2] = {{const_cast<gpulink::Request*>(&rq), sizeof rq},
+                   {const_cast<void*>(struct_in), rq.struct_in_size}};
+   msghdr msg{};
+@@ -564,7 +763,7 @@ int take_plain() {
+       return fd;
+     }
+     // fork 必须看到所有已创建的连接，包括正在连接或等回复的。收发期间不持锁。
+-    fd = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
++    fd = make_host_socket();
+     if (fd < 0) return -1;
+     // A low fd can serve this call but cannot be cached across spawn's CLOEXEC_DEFAULT.
+     fd = prefer_private(fd);
+@@ -684,7 +883,8 @@ int32_t host_method(uint32_t selector, std::span<const uint64_t> in, const std::
+     if (!g_window || rp.map_offset > g_record.region_size ||
+         rp.map_size > g_record.region_size - rp.map_offset ||
+         mmap(reinterpret_cast<void*>(g_window + rp.map_offset), rp.map_size, PROT_READ | PROT_WRITE,
+-             MAP_SHARED | MAP_FIXED, g_region_fd, static_cast<off_t>(rp.map_offset)) == MAP_FAILED) {
++             MAP_SHARED | MAP_FIXED, g_region_fd,
++             static_cast<off_t>(rp.map_offset + region_phys_base())) == MAP_FAILED) {
+       logf("ikernel: no mapping of the GPU region's block at %#llx (%llu bytes, errno %d)",
+            (unsigned long long)rp.map_offset, (unsigned long long)rp.map_size, errno);
+       return kIOReturnNoMemory;
+@@ -762,7 +962,9 @@ bool pci_ids(uint32_t* vendor_id, uint32_t* device_id) {
+ }
+ bool is_host_pidfd(int fd) { return fd >= 0 && fd == g_host_pidfd; }
+ bool has_host() {
+-  if (!g_present || g_host.empty() || g_host_pid <= 0) return false;
++  if (!g_present || g_host.empty()) return false;
++  if (is_tcp_host()) return true;
++  if (g_host_pid <= 0) return false;
+   if (g_host_pidfd < 0) return kill(g_host_pid, 0) == 0 || errno == EPERM;
+   pollfd peer{g_host_pidfd, POLLIN, 0};
+   int n;
+@@ -773,6 +975,9 @@ bool has_host() {
+ }
+ 
+ uint32_t surface_row_alignment() { return g_surface_rows; }
++uint64_t surface_ram_phys_base() {
++  return 0;
++}
+ 
+ void write_corevideo_alignment() {
+   const char* root = path::root();
+@@ -898,6 +1103,8 @@ void reset_after_fork() {
+   new (&g_lock) std::mutex();
+   new (&g_connect_lock) std::mutex();
+   new (&g_plain_lock) std::mutex();
++  new (&g_shm_fd_lock) std::mutex();
++  new (&g_shm_fd_slot) std::unordered_map<int, int>();
+   close_plain();  // also called on execve without a fork
+   new (&g_ram_lock) std::mutex();
+   // Exec can also reach here without before_fork. Drop low slots before
+diff --git a/kernel/gpu.h b/kernel/gpu.h
+index be09566..f609895 100644
+--- a/kernel/gpu.h
++++ b/kernel/gpu.h
+@@ -151,6 +151,7 @@ bool surface_gone(uint32_t id);
+ // past 64 and at most a page, else IOSurface's own 64. It is 64 without a device. Set before the
+ // first fork, and so the same in every process.
+ uint32_t surface_row_alignment();
++uint64_t surface_ram_phys_base();
+ // Has CoreVideo lay out its buffers' rows at surface_row_alignment() too: writes the guest's
+ // preference com.apple.corevideo corevideo_minimum_alignment (in /Library/Preferences, every
+ // user's) under the root. CoreVideo aligns the bytes per row of the buffers it makes to the least
 diff --git a/kernel/hostlink.cpp b/kernel/hostlink.cpp
 index 58fe734..3beb39d 100644
 --- a/kernel/hostlink.cpp
@@ -615,6 +954,55 @@ index d060cb2..94cc845 100644
    return g_id;
  }
  
+diff --git a/kernel/iokit.cpp b/kernel/iokit.cpp
+index e7631a0..6bef23b 100644
+--- a/kernel/iokit.cpp
++++ b/kernel/iokit.cpp
+@@ -1155,8 +1155,8 @@ void sync_display_timing() {
+       set_prop(n.props, "IOFBTransform", make_num(w > h ? 0 : 3, 32));
+       if (Value* da = find_mut(n.props, "DisplayAttributes")) {
+         if (Value* pa = find_mut(*da, "ProductAttributes")) {
+-          uint32_t w_cm = std::max(1u, static_cast<uint32_t>((uint64_t)w * 254 / (ppi * 100)));
+-          uint32_t h_cm = std::max(1u, static_cast<uint32_t>((uint64_t)h * 254 / (ppi * 100)));
++          uint32_t w_cm = identity::mac() ? 30u : std::max(1u, static_cast<uint32_t>((uint64_t)w * 254 / (ppi * 100)));
++          uint32_t h_cm = identity::mac() ? 20u : std::max(1u, static_cast<uint32_t>((uint64_t)h * 254 / (ppi * 100)));
+           set_prop(*pa, "MaxHorizontalImageSize", make_num(w_cm, 32));
+           set_prop(*pa, "MaxVerticalImageSize", make_num(h_cm, 32));
+         }
+@@ -5865,6 +5865,10 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
+           const uint32_t ppi = kPanelPpi ? kPanelPpi : 227;
+           float area_in[2] = {static_cast<float>(kPanelHeight) / ppi,
+                               static_cast<float>(kPanelWidth) / ppi};
++          if (identity::mac()) {
++            area_in[0] = 7.73f;
++            area_in[1] = 11.9f;
++          }
+           memcpy(obytes.data(), area_in, 8);
+         } else if (selector == 12 && !scalars.empty()) {  // RequestPowerChange(on)
+           const bool on = scalars[0] != 0;
+diff --git a/kernel/iosurface.cpp b/kernel/iosurface.cpp
+index 635a48f..296fc99 100644
+--- a/kernel/iosurface.cpp
++++ b/kernel/iosurface.cpp
+@@ -675,7 +675,7 @@ bool attach(uint32_t id, uint64_t alloc_size, bool create, Local* out, bool in_r
+   }
+   uint64_t addr = vm::allocate(len, vm::kHeapRangeLo, vm::kPage, /*heap=*/true);
+   void* r = addr ? mmap(reinterpret_cast<void*>(addr), len, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, fd,
+-                        static_cast<off_t>(in_ram ? ram_at : 0))
++                        static_cast<off_t>(in_ram ? (ram_at + gpu::surface_ram_phys_base()) : 0))
+                  : MAP_FAILED;
+   if (!in_ram) close(fd);  // (the surface RAM's file is the process's, kept)
+   if (r == MAP_FAILED) {
+@@ -841,7 +841,8 @@ void* map_state_page(uint32_t id, bool in_ram, uint64_t ram_at) {
+       return nullptr;
+     }
+   }
+-  void* p = mmap(nullptr, kStatePage, PROT_READ | PROT_WRITE, MAP_SHARED, fd, static_cast<off_t>(off));
++  void* p = mmap(nullptr, kStatePage, PROT_READ | PROT_WRITE, MAP_SHARED, fd,
++                 static_cast<off_t>(in_ram ? (off + gpu::surface_ram_phys_base()) : off));
+   if (!in_ram) close(fd);
+   return p == MAP_FAILED ? nullptr : p;
+ }
 diff --git a/kernel/isa_compat.cpp b/kernel/isa_compat.cpp
 index b1ba354..5cdac0e 100644
 --- a/kernel/isa_compat.cpp
@@ -858,7 +1246,7 @@ index 287c710..ec85388 100644
  // sizeof(mach_header_64) and sizeof(load_command).
  inline constexpr uint32_t kHeaderSize = 32;
 diff --git a/kernel/mig.cpp b/kernel/mig.cpp
-index 968b0f5..fd4c763 100644
+index 968b0f5..f23ec2e 100644
 --- a/kernel/mig.cpp
 +++ b/kernel/mig.cpp
 @@ -394,7 +394,11 @@ uint32_t host_info(int32_t flavor, int32_t* out, uint32_t cap) {
@@ -885,7 +1273,30 @@ index 968b0f5..fd4c763 100644
        out[1] = 2;
        return 2;
      }
-@@ -740,7 +748,11 @@ uint64_t serve(trap::Ctx& c, Kobj kind, const Request& rq, uint8_t* out, uint32_
+@@ -636,9 +644,21 @@ bool parse(Request& rq) {
+       if (type == 0 /*port*/) {
+         if (rq.nports < 8) memcpy(&rq.ports[rq.nports++], p, 4);
+         p += 12;
++      } else if (type == 2 /*OOL ports*/) {
++        if (end - p < 16) return false;
++        uint64_t addr = 0;
++        uint32_t cnt = 0;
++        memcpy(&addr, p, 8);
++        memcpy(&cnt, p + 12, 4);
++        if (addr && cnt && cnt <= 64 && vm::range_in_guest(addr, static_cast<size_t>(cnt) * 4)) {
++          const auto* arr = reinterpret_cast<const uint32_t*>(addr);
++          for (uint32_t j = 0; j < cnt && rq.nports < 8; ++j)
++            rq.ports[rq.nports++] = arr[j];
++        }
++        p += 16;
+       } else {
+         if (end - p < 16) return false;
+-        p += 16;  // OOL, OOL ports, guarded port
++        p += 16;  // OOL, guarded port
+       }
+     }
+   }
+@@ -740,7 +760,11 @@ uint64_t serve(trap::Ctx& c, Kobj kind, const Request& rq, uint8_t* out, uint32_
        if (flavor == 1) {  // PROCESSOR_BASIC_INFO
          words.clear();
          for (int i = 0; i < count; ++i)
@@ -897,6 +1308,31 @@ index 968b0f5..fd4c763 100644
        } else {  // PROCESSOR_CPU_LOAD_INFO
          words.assign(count * 4, 0);
          processor_load(words.data(), count);
+@@ -1014,11 +1038,24 @@ uint64_t serve(trap::Ctx& c, Kobj kind, const Request& rq, uint8_t* out, uint32_
+                                         : vm::protect(arg<uint64_t>(rq, 0), arg<uint64_t>(rq, 8), arg<int32_t>(rq, 20) & 7));
+       return 0;
+     case gen::MIG_mach_ports_lookup: {
++#if defined(__x86_64__)
++      // macOS 10.15 Catalina classic mach_ports_lookup expects 1 OOL_PORTS descriptor
++      // (56 bytes + 8 byte trailer = 64 bytes = 0x40), not macOS 11+ mach_ports_lookup3 (64+8=72).
++      static thread_local uint32_t names[3];
++      for (int k = 0; k < 3; ++k) {
++        names[k] = 0;
++        ipc::registered_get(static_cast<int>(rq.kobj_data), k, &names[k]);
++      }
++      uint32_t cnt = 3;
++      n = r.ool_ports(names, cnt, MACH_MSG_TYPE_MOVE_SEND, &cnt, 4);
++      return 0;
++#else
+       // _kernelrpc_mach_ports_lookup3 (same id): three port descriptors
+       uint32_t names[3] = {0, 0, 0}, disp[3] = {MACH_MSG_TYPE_MOVE_SEND, MACH_MSG_TYPE_MOVE_SEND, MACH_MSG_TYPE_MOVE_SEND};
+       for (int k = 0; k < 3; ++k) ipc::registered_get(static_cast<int>(rq.kobj_data), k, &names[k]);
+       n = r.ports(names, disp, 3);
+       return 0;
++#endif
+     }
+     case gen::MIG_host_get_io_main: {
+       // A new send right each time (names cached across fork would be stale).
 diff --git a/kernel/proc.cpp b/kernel/proc.cpp
 index 13c9b44..c974401 100644
 --- a/kernel/proc.cpp
@@ -952,7 +1388,7 @@ index 5cc94c4..0a2d724 100644
        } while ((v & kTid) != 0 && ticks() - t0 < kLimit);
        continue;
 diff --git a/kernel/signals.cpp b/kernel/signals.cpp
-index 71e6cac..a215e90 100644
+index 71e6cac..b640925 100644
 --- a/kernel/signals.cpp
 +++ b/kernel/signals.cpp
 @@ -2,7 +2,9 @@
@@ -1107,21 +1543,30 @@ index 71e6cac..a215e90 100644
  }
  
  namespace {
-@@ -1539,6 +1585,13 @@ void identify_tweak_culprit(uint64_t pc, uint64_t lr, uint64_t fp) {
+@@ -1539,6 +1585,22 @@ void identify_tweak_culprit(uint64_t pc, uint64_t lr, uint64_t fp) {
  }  // namespace
  
  void crash_report(int sig, siginfo_t* si, ucontext_t* uc, const char* why) {
 +#if defined(__x86_64__)
 +  auto& g = uc->uc_mcontext.gregs;
-+  logf("ikernel: %s [%d] %s (sig %d code %d) at rip %#llx rsp %#llx addr %#llx",
-+       g_exe_path, proc::self_pid(), why, sig, si->si_code,
++  logf("ikernel: %s [%d] tid %d %s (sig %d code %d) at rip %#llx rsp %#llx rbp %#llx addr %#llx",
++       g_exe_path, proc::self_pid(), (int)gettid(), why, sig, si->si_code,
 +       (unsigned long long)g[REG_RIP], (unsigned long long)g[REG_RSP],
++       (unsigned long long)g[REG_RBP],
 +       (unsigned long long)reinterpret_cast<uint64_t>(si->si_addr));
++  logf("  rax %016llx rdi %016llx rsi %016llx rdx %016llx",
++       (unsigned long long)g[REG_RAX], (unsigned long long)g[REG_RDI],
++       (unsigned long long)g[REG_RSI], (unsigned long long)g[REG_RDX]);
++  logf("  rcx %016llx r8  %016llx r9  %016llx rbx %016llx",
++       (unsigned long long)g[REG_RCX], (unsigned long long)g[REG_R8],
++       (unsigned long long)g[REG_R9], (unsigned long long)g[REG_RBX]);
++  log_guest_frames(static_cast<uint64_t>(g[REG_RBP]));
++  log_crash_messages();
 +#else
    auto& m = uc->uc_mcontext;
    if (sig == SIGTRAP || sig == SIGSEGV) kevent::dump_recent();
    logf("ikernel: guest %s (%s pid %d): signal %d code %d pc %#llx lr %#llx sp %#llx fault %#llx", why,
-@@ -1557,11 +1610,16 @@ void crash_report(int sig, siginfo_t* si, ucontext_t* uc, const char* why) {
+@@ -1557,11 +1619,16 @@ void crash_report(int sig, siginfo_t* si, ucontext_t* uc, const char* why) {
    log_guest_frames(m.regs[29]);
    identify_tweak_culprit(m.pc, m.regs[30], m.regs[29]);
    log_crash_messages();
@@ -1138,7 +1583,7 @@ index 71e6cac..a215e90 100644
    auto& m = uc->uc_mcontext;
    uint32_t insn;
    memcpy(&insn, reinterpret_cast<void*>(m.pc), 4);
-@@ -1584,11 +1642,15 @@ bool emulate_sysreg(ucontext_t* uc) {
+@@ -1584,11 +1651,15 @@ bool emulate_sysreg(ucontext_t* uc) {
    if (read && rt != 31) m.regs[rt] = value;
    m.pc += 4;
    return true;
@@ -1154,7 +1599,7 @@ index 71e6cac..a215e90 100644
    int saved = errno;
    int self = static_cast<int>(gettid());
    if (si->si_code == SI_USER) {
-@@ -1623,6 +1685,7 @@ void dump_guest_threads(siginfo_t* si, ucontext_t* uc) {
+@@ -1623,6 +1694,7 @@ void dump_guest_threads(siginfo_t* si, ucontext_t* uc) {
      log_guest_frames(m.regs[29]);
    }
    errno = saved;
@@ -1162,7 +1607,7 @@ index 71e6cac..a215e90 100644
  }
  
  }  // namespace
-@@ -1641,6 +1704,10 @@ extern "C" void idroid_fast_svc_dispatch(ThreadHost* th, ucontext_t* uc) {
+@@ -1641,6 +1713,10 @@ extern "C" void idroid_fast_svc_dispatch(ThreadHost* th, ucontext_t* uc) {
  }
  
  bool try_heal_zero_x18_tsd_fault(ucontext_t* uc, uint64_t faddr, uint64_t tsd) {
@@ -1173,7 +1618,7 @@ index 71e6cac..a215e90 100644
    if (!uc || !tsd || uc->uc_mcontext.regs[18] != 0 || faddr >= 0x1000) return false;
    const uint64_t pc = uc->uc_mcontext.pc;
    if ((pc & 3) || !vm::range_in_guest(pc, 4)) return false;
-@@ -1691,11 +1758,16 @@ bool try_heal_zero_x18_tsd_fault(ucontext_t* uc, uint64_t faddr, uint64_t tsd) {
+@@ -1691,11 +1767,16 @@ bool try_heal_zero_x18_tsd_fault(ucontext_t* uc, uint64_t faddr, uint64_t tsd) {
      if ((prev & 31) == cur_reg) break;
    }
    return false;
@@ -1190,7 +1635,7 @@ index 71e6cac..a215e90 100644
    if (sig == kDumpSignal) {
      dump_guest_threads(si, uc);
      return;
-@@ -1784,10 +1856,19 @@ extern "C" void idroid_signal_dispatch(int sig, siginfo_t* si, void* ctx) {
+@@ -1784,10 +1865,19 @@ extern "C" void idroid_signal_dispatch(int sig, siginfo_t* si, void* ctx) {
    if ((sig == SIGSEGV || sig == SIGBUS) &&
        pc >= reinterpret_cast<uint64_t>(idroid_guest_word_fault_lo) &&
        pc < reinterpret_cast<uint64_t>(idroid_guest_word_fault_hi)) {
@@ -1210,7 +1655,7 @@ index 71e6cac..a215e90 100644
      // A fault in the kernel itself: report and die with the default action.
      logf("ikernel: host fault signal %d pc %#llx lr %#llx addr %#llx (%s)", sig, (unsigned long long)pc,
           (unsigned long long)uc->uc_mcontext.regs[30],
-@@ -1816,6 +1897,7 @@ extern "C" void idroid_signal_dispatch(int sig, siginfo_t* si, void* ctx) {
+@@ -1816,6 +1906,7 @@ extern "C" void idroid_signal_dispatch(int sig, siginfo_t* si, void* ctx) {
        }
        kevent::dump_recent();
      }
@@ -1218,7 +1663,7 @@ index 71e6cac..a215e90 100644
      signal(sig, SIG_DFL);
      return;
    }
-@@ -1834,8 +1916,39 @@ extern "C" void idroid_signal_dispatch(int sig, siginfo_t* si, void* ctx) {
+@@ -1834,8 +1925,43 @@ extern "C" void idroid_signal_dispatch(int sig, siginfo_t* si, void* ctx) {
        return;
      }
      case SIGILL:
@@ -1226,15 +1671,19 @@ index 71e6cac..a215e90 100644
 +      if (vm::range_in_guest(pc, 2)) {
 +        const auto* insn = reinterpret_cast<const uint8_t*>(pc);
 +        if (insn[0] == 0x0F && insn[1] == 0x0B) {
-+          ThreadHost* th = current_thread();
-+          if (th) call_enter(th, uc);
-+          trap::dispatch(uc);
-+          uc->uc_mcontext.gregs[REG_RIP] = static_cast<greg_t>(pc + 2);
-+          if (th) {
-+            call_leave(th, uc);
-+            apply_darwin_mask_to_sigset(th->guest_sigmask, &uc->uc_sigmask);
++          uint32_t raw_rax = static_cast<uint32_t>(uc->uc_mcontext.gregs[REG_RAX]);
++          uint32_t cls = (raw_rax >> 24) & 0xFFu;
++          if (cls == 1u || cls == 2u || cls == 3u) {
++            ThreadHost* th = current_thread();
++            if (th) call_enter(th, uc);
++            uc->uc_mcontext.gregs[REG_RIP] = static_cast<greg_t>(pc + 2);
++            trap::dispatch(uc);
++            if (th) {
++              call_leave(th, uc);
++              apply_darwin_mask_to_sigset(th->guest_sigmask, &uc->uc_sigmask);
++            }
++            return;
 +          }
-+          return;
 +        }
 +        if (vm::range_in_guest(pc, 8) && insn[0] == 0x0F && insn[1] == 0x01 && ((insn[2] >> 3) & 7) == 1) {
 +          uint8_t mod = (insn[2] >> 6) & 3;
@@ -1258,7 +1707,7 @@ index 71e6cac..a215e90 100644
        if (deliver_guest_fault(sig, si, uc)) return;
        crash_report(sig, si, uc, "illegal instruction");
        break;
-@@ -1940,14 +2053,22 @@ void poke_add(uint64_t addr, uint32_t insn) {
+@@ -1940,14 +2066,22 @@ void poke_add(uint64_t addr, uint32_t insn) {
  // Do not copy a half-restored instruction or another thread's held flag into a child.
  void probes_before_fork() {
    if (!g_nprobes && !g_npokes) return;
@@ -1281,7 +1730,7 @@ index 71e6cac..a215e90 100644
    ReleaseProbe release;
    for (int k = 0; k < g_npokes; ++k)
      logf("ikernel: poke %#llx = %#x: %s", (unsigned long long)g_pokes[k].addr, g_pokes[k].insn,
-@@ -2158,6 +2279,11 @@ int guest_sigaltstack(ThreadHost* th, uint64_t nss_addr, uint64_t oss_addr) {
+@@ -2158,6 +2292,11 @@ int guest_sigaltstack(ThreadHost* th, uint64_t nss_addr, uint64_t oss_addr) {
  }
  
  bool guest_sigreturn(ThreadHost* th, ucontext_t* uc, uint64_t uctx_addr, int infostyle, int* err_out) {
@@ -1293,7 +1742,7 @@ index 71e6cac..a215e90 100644
    *err_out = 0;
    if (uctx_addr == 0) {
      uint32_t style = static_cast<uint32_t>(infostyle);
-@@ -2207,6 +2333,7 @@ bool guest_sigreturn(ThreadHost* th, ucontext_t* uc, uint64_t uctx_addr, int inf
+@@ -2207,6 +2346,7 @@ bool guest_sigreturn(ThreadHost* th, ucontext_t* uc, uint64_t uctx_addr, int inf
    }
    sync_host_sigmask(restored_mask);
    return true;
@@ -1301,7 +1750,7 @@ index 71e6cac..a215e90 100644
  }
  
  bool guest_signal_is_caught(int dsig) {
-@@ -2302,6 +2429,11 @@ void guest_signals_on_exec(ThreadHost* th) {
+@@ -2302,6 +2442,11 @@ void guest_signals_on_exec(ThreadHost* th) {
  }
  
  void install_seccomp() {
@@ -1313,7 +1762,7 @@ index 71e6cac..a215e90 100644
    // Trap every syscall whose pc is in [kGuestLo, kGuestHi): the guest's code.
    struct sock_filter f[] = {
        BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, instruction_pointer) + 4),
-@@ -2315,6 +2447,7 @@ void install_seccomp() {
+@@ -2315,6 +2460,7 @@ void install_seccomp() {
    // TSYNC: every thread of the process gets the filter.
    if (syscall(SYS_seccomp, SECCOMP_SET_MODE_FILTER, SECCOMP_FILTER_FLAG_TSYNC, &prog) != 0)
      fatal("seccomp: %s", strerror(errno));
@@ -1398,7 +1847,7 @@ index 106e87e..026899a 100644
    int err = create_host_thread(&t, &attr, host_thread_main, s);
    pthread_attr_destroy(&attr);
 diff --git a/kernel/trap.cpp b/kernel/trap.cpp
-index 9cd3bc9..7f40434 100644
+index 9cd3bc9..a48a0ec 100644
 --- a/kernel/trap.cpp
 +++ b/kernel/trap.cpp
 @@ -4,6 +4,7 @@
@@ -1429,7 +1878,7 @@ index 9cd3bc9..7f40434 100644
  }
  
  }  // namespace
-@@ -55,9 +62,59 @@ static void call(ucontext_t* uc) {
+@@ -55,9 +62,68 @@ static void call(ucontext_t* uc) {
    // Probes go in once the program is past its start (dyld maps over the cache's pages).
    probe_tick();
    Ctx c{uc, current_thread()};
@@ -1460,6 +1909,9 @@ index 9cd3bc9..7f40434 100644
 +    return;
 +  }
 +  if (cls == 1u) {  // DARWIN_SYSCALL_CLASS_MACH
++    ILOG(kEnter, "[%d] > mach %s(%#llx, %#llx, %#llx, %#llx)", c.th ? c.th->host_tid : 0,
++         mach_name(n_raw), (unsigned long long)a[0], (unsigned long long)a[1],
++         (unsigned long long)a[2], (unsigned long long)a[3]);
 +    uint64_t kr = mach(c, n_raw, a);
 +    ILOG(kTrap, "[%d] mach %s(%#llx, %#llx, %#llx, %#llx) = %#llx", c.th ? c.th->host_tid : 0,
 +         mach_name(n_raw), (unsigned long long)a[0], (unsigned long long)a[1],
@@ -1473,11 +1925,17 @@ index 9cd3bc9..7f40434 100644
 +    for (int i = 0; i < 8; ++i) a[i] = a[i + 1];
 +    a[8] = 0;
 +  }
++  ILOG(kEnter, "[%d] > %s(%#llx, %#llx, %#llx, %#llx)", c.th ? c.th->host_tid : 0,
++       bsd_name(n), (unsigned long long)a[0], (unsigned long long)a[1],
++       (unsigned long long)a[2], (unsigned long long)a[3]);
++  const greg_t saved_rip = g[REG_RIP];
 +  Sys r = bsd(c, n, a);
 +  ILOG(kTrap, "[%d] %s(%#llx, %#llx, %#llx, %#llx) = %s%#llx", c.th ? c.th->host_tid : 0,
 +       bsd_name(n), (unsigned long long)a[0], (unsigned long long)a[1], (unsigned long long)a[2],
 +       (unsigned long long)a[3], r.err ? "errno " : "",
 +       (unsigned long long)(r.err ? static_cast<uint64_t>(r.err) : r.v0));
++  // If bsd() rewrote RIP (e.g. workq_kernreturn thread reuse / sigreturn), preserve its full register state.
++  if (g[REG_RIP] != saved_rip) return;
 +  if (r.err != 0) {
 +    g[REG_RAX] = static_cast<greg_t>(r.err);
 +    g[REG_EFL] |= 1ll;  // RFLAGS.CF = 1
@@ -1491,7 +1949,7 @@ index 9cd3bc9..7f40434 100644
    uint64_t* x = c.x();
    uint64_t num = x[16];
    // The ARM time traps use a 32-bit call number in w16. The guest never sleeps.
-@@ -171,6 +228,7 @@ static void call(ucontext_t* uc) {
+@@ -171,6 +237,7 @@ static void call(ucontext_t* uc) {
      x[1] = r.v1;
      uc->uc_mcontext.pstate &= ~kCarry;
    }
