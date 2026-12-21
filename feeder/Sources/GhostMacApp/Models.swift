@@ -19,12 +19,14 @@ enum DynamicIslandMode: String, Codable, CaseIterable, Identifiable {
 enum GPUOptimizationProfile: String, Codable, CaseIterable, Identifiable {
     case auto = "auto"
     case standard = "standard"
+    case m6_12c12g = "m6-12c12g"
     case m5Pro15c16g = "m5-pro-15c16g"
     var id: String { rawValue }
     var label: String {
         switch self {
         case .auto: return "Auto (Detect Host Apple Silicon)"
         case .standard: return "Standard Apple Silicon Metal"
+        case .m6_12c12g: return "Apple M6 (12C CPU + 12C GPU Optimized)"
         case .m5Pro15c16g: return "Apple M5 Pro (15C CPU + 16C GPU Reserved)"
         }
     }

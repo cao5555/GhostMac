@@ -47,7 +47,8 @@ Native ARM64 macOS gpu-host (KosmicKrisp -> Apple Silicon Metal) + GhostMac.app
 - **M4.1 (Completed — Live x86_64 macOS Mach-O Execution on Apple Silicon ARM64)**:
   - Implemented `entry_x86_64.S`, `ikernel_x86_64_runner.c` (Mach-O 64-bit x86_64 loader + in-place 2-byte `syscall` `0F 05` → `ud2` `0F 0B` patcher + `SIGILL` Darwin BSD/Mach dispatcher + `%gs` TSD via `ARCH_SET_GS`), and `hello_darwin_x86_64.S`.
   - **Verified Live**: Compiled a real x86_64 macOS Mach-O (`clang -arch x86_64`), cross-compiled `ikernel_x86_64_runner` (`x86_64-linux-gnu-gcc`), and executed Darwin `getpid` (`0x2000014`) + `write` (`0x2000004`) + `exit(0)` (`0x2000001`) cleanly (`EXIT_CODE=0`) on Apple Silicon ARM64 Linux.
-- **M4.2 — `dyld_shared_cache_x86_64` & `launchd`**:
-  - Load Catalina/Mojave `dyld_shared_cache_x86_64`, `%gs` pthread TSD, and boot CLI userland.
+- **M4.2 (In Progress — `dyld` Dynamic Linker Loader & Syscall Dispatch)**:
+  - Upgraded `ikernel_x86_64_runner.c` with multi-region `__TEXT` `syscall` patching (`MAX_EXEC_RANGES=32`), `LC_LOAD_DYLINKER` (`/usr/lib/dyld`) loading, Darwin x86_64 initial `dyld` stack construction, `--root` & `--trace` flags, and 18 core BSD/Mach syscalls (`open`, `read`, `write`, `close`, `mmap`, `mprotect`, `pread`, `csops`, `issetugid`, `bsdthread_register`, `thread_selfid`, `mach_reply_port`, `task_self_trap`, etc.).
+  - Next: mount x86_64 Catalina/Mojave `dyld_shared_cache_x86_64` and boot full dynamic `/bin/echo` & `/bin/zsh`.
 - **M4.3 — OpenGL → Metal Bridge & `WindowServer`**:
   - Wire legacy macOS OpenGL (`CGL` / `OpenGL.framework`) through Zink/ANGLE → `reims-vgpu` → Apple Silicon Metal so pre-Big Sur `WindowServer` and 10.14/10.15 GUI apps run hardware-accelerated.

@@ -18,6 +18,7 @@ final class VMStore: ObservableObject {
     @Published var hostGPUName: String = ""
     @Published var isHostTouchMacBook: Bool = false
     @Published var isHostM5Pro: Bool = false
+    @Published var isHostM6: Bool = false
 
     private let appSupportDir: URL
     private let vmsFileURL: URL
@@ -42,6 +43,7 @@ final class VMStore: ObservableObject {
         hostGPUName = MTLCreateSystemDefaultDevice()?.name ?? "Apple Silicon"
         let cpuCount = ProcessInfo.processInfo.processorCount
         isHostM5Pro = hostGPUName.localizedCaseInsensitiveContains("M5 Pro") || (hostGPUName.contains("M5") && cpuCount == 15)
+        isHostM6 = hostGPUName.localizedCaseInsensitiveContains("M6") || (hostGPUName.contains("M6") && cpuCount == 12)
         // Touch MacBook detection: Mac17,11 / Mac17,12 or built-in AppleMultitouchTouchscreen HID service
         let touchModels: Set<String> = ["Mac17,11", "Mac17,12"]
         let hasTouchHID = Self.runShell("ioreg -r -c AppleMultitouchDevice -l 2>/dev/null | grep -qiE 'Touchscreen|Touch Display'") == 0
@@ -136,8 +138,9 @@ final class VMStore: ObservableObject {
 
         let root = workspaceRoot
         let hostIsM5Pro = isHostM5Pro
+        let hostIsM6 = isHostM6
         Task.detached { [weak self] in
-            let (ok, errText) = Self.launchStack(root: root, vm: vm, hostIsM5Pro: hostIsM5Pro)
+            let (ok, errText) = Self.launchStack(root: root, vm: vm, hostIsM5Pro: hostIsM5Pro, hostIsM6: hostIsM6)
             await MainActor.run {
                 guard let self else { return }
                 if ok {
@@ -340,7 +343,7 @@ final class VMStore: ObservableObject {
         }
     }
 
-    nonisolated private static func launchStack(root: String, vm: GhostVMConfig, hostIsM5Pro: Bool) -> (Bool, String?) {
+    nonisolated private static func launchStack(root: String, vm: GhostVMConfig, hostIsM5Pro: Bool, hostIsM6: Bool) -> (Bool, String?) {
         let tmpDir = "\(root)/tmp"
         let logFile = "\(root)/logs/ghostmac-app-launch.log"
         try? FileManager.default.createDirectory(atPath: tmpDir, withIntermediateDirectories: true)
@@ -374,10 +377,16 @@ final class VMStore: ObservableObject {
             return (false, "Failed to write profile: \(error.localizedDescription)")
         }
 
+        let useM6Opt = (vm.gpuOptimization == .m6_12c12g) || (vm.gpuOptimization == .auto && hostIsM6)
         let useM5ProOpt = (vm.gpuOptimization == .m5Pro15c16g) || (vm.gpuOptimization == .auto && hostIsM5Pro)
-        let gpuOptEnv = useM5ProOpt
-            ? "export GHOSTMAC_GPU_OPT_PROFILE=m5-pro-15c16g REIMS_VGPU_CMD_THREADS=4 REIMS_VGPU_GPU_CORES=16 REIMS_VGPU_PREFER_SHARED_HEAP=1"
-            : "export GHOSTMAC_GPU_OPT_PROFILE=standard"
+        let gpuOptEnv: String
+        if useM6Opt {
+            gpuOptEnv = "export GHOSTMAC_GPU_OPT_PROFILE=m6-12c12g REIMS_VGPU_CMD_THREADS=3 REIMS_VGPU_GPU_CORES=12 REIMS_VGPU_PREFER_SHARED_HEAP=1 REIMS_VGPU_LOW_LATENCY_SUBMIT=1"
+        } else if useM5ProOpt {
+            gpuOptEnv = "export GHOSTMAC_GPU_OPT_PROFILE=m5-pro-15c16g REIMS_VGPU_CMD_THREADS=4 REIMS_VGPU_GPU_CORES=16 REIMS_VGPU_PREFER_SHARED_HEAP=1"
+        } else {
+            gpuOptEnv = "export GHOSTMAC_GPU_OPT_PROFILE=standard"
+        }
 
         let cmd = """
         export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"

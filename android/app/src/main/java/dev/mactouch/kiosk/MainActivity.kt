@@ -248,6 +248,43 @@ class MainActivity : Activity(), SurfaceHolder.Callback, InputManager.InputDevic
             return tv
         }
 
+        // Draggable grip on left of Liquid Glass capsule (drag anywhere, double-tap to snap back)
+        var dragStartRawX = 0f
+        var dragStartRawY = 0f
+        var dragStartTx = 0f
+        var dragStartTy = 0f
+        var lastGripTapMs = 0L
+        val gripView = TextView(this).apply {
+            text = "⋮⋮"
+            setTextColor(0xCCFFFFFF.toInt())
+            textSize = 13f
+            gravity = Gravity.CENTER
+            setPadding(dp(8), dp(5), dp(6), dp(5))
+            setOnTouchListener { _, ev ->
+                when (ev.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> {
+                        val now = System.currentTimeMillis()
+                        if (now - lastGripTapMs < 320L) {
+                            glassBar.animate().translationX(0f).translationY(0f).setDuration(180).start()
+                        }
+                        lastGripTapMs = now
+                        dragStartRawX = ev.rawX
+                        dragStartRawY = ev.rawY
+                        dragStartTx = glassBar.translationX
+                        dragStartTy = glassBar.translationY
+                        true
+                    }
+                    MotionEvent.ACTION_MOVE -> {
+                        glassBar.translationX = dragStartTx + (ev.rawX - dragStartRawX)
+                        glassBar.translationY = dragStartTy + (ev.rawY - dragStartRawY)
+                        true
+                    }
+                    else -> true
+                }
+            }
+        }
+        glassBar.addView(gripView)
+
         addKey("Esc") { sendKeyAsync(0x29) }
         addKey("Tab") { sendKeyAsync(0x2B) }
         ctrlBtn = addKey("⌃") {

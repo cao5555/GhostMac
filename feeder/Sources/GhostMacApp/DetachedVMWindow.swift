@@ -5,6 +5,8 @@ final class DetachedWindowState: ObservableObject {
     @Published var isFullScreen = false
     @Published var isMouseCaptured = true
     @Published var islandHovered = false
+    @Published var islandOffset: CGSize = .zero
+    var dragStartOffset: CGSize = .zero
 }
 
 /// Standalone pop-out VM display window with fullscreen support and a translucent
@@ -93,9 +95,14 @@ struct DetachedVMDisplayView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(Color.black)
 
-            // Fullscreen translucent Dynamic Island control pill (Restart / Shut Down / Exit Fullscreen)
+            // Fullscreen translucent draggable Dynamic Island control pill (Restart / Shut Down / Exit Fullscreen)
             if winState.isFullScreen {
                 HStack(spacing: 12) {
+                    Image(systemName: "line.3.horizontal")
+                        .font(.caption2)
+                        .foregroundStyle(.white.opacity(0.65))
+                        .help("Drag to move • Double-click to reset position")
+
                     Circle()
                         .fill(Color.green)
                         .frame(width: 7, height: 7)
@@ -159,6 +166,25 @@ struct DetachedVMDisplayView: View {
                 )
                 .opacity(winState.islandHovered ? 1.0 : 0.45)
                 .padding(.top, 10)
+                .offset(winState.islandOffset)
+                .gesture(
+                    DragGesture()
+                        .onChanged { val in
+                            winState.islandOffset = CGSize(
+                                width: winState.dragStartOffset.width + val.translation.width,
+                                height: winState.dragStartOffset.height + val.translation.height
+                            )
+                        }
+                        .onEnded { _ in
+                            winState.dragStartOffset = winState.islandOffset
+                        }
+                )
+                .onTapGesture(count: 2) {
+                    withAnimation(.spring(response: 0.28, dampingFraction: 0.78)) {
+                        winState.islandOffset = .zero
+                        winState.dragStartOffset = .zero
+                    }
+                }
                 .onHover { hovering in
                     withAnimation(.easeInOut(duration: 0.18)) {
                         winState.islandHovered = hovering
