@@ -76,7 +76,7 @@ index 6303dd6..7d2a11e 100644
        memcpy(gp<uint8_t>(a[0]), &loader::g_cache.base, 8);
        return Sys::ok();
 diff --git a/kernel/bsd_sysctl.cpp b/kernel/bsd_sysctl.cpp
-index 011d54f..1fa5d08 100644
+index 011d54f..ff536c9 100644
 --- a/kernel/bsd_sysctl.cpp
 +++ b/kernel/bsd_sysctl.cpp
 @@ -138,8 +138,14 @@ const Entry kEntries[] = {
@@ -96,16 +96,22 @@ index 011d54f..1fa5d08 100644
      {"hw.ephemeral_storage", {0}, [] { return i32(0); }},
      {"hw.features.allows_security_research", {0}, [] { return i32(0); }},
      {"security.mac.lockdown_mode_state", {0}, [] { return i32(0); }},
-@@ -149,7 +155,7 @@ const Entry kEntries[] = {
+@@ -148,8 +154,13 @@ const Entry kEntries[] = {
+     {"vm.ecc.enabled", {0}, [] { return i32(0); }},
      {"kern.bootobjectspath", {0}, [] { return str(""); }},
      {"kern.memorystatus_level", {0}, [] { return i32(proc::memorystatus_level()); }},
++#if defined(__x86_64__)
++    {"hw.machine", {6, 1}, [] { return str("x86_64"); }},
++    {"hw.model", {6, 2}, [] { return str(identity::get().machine); }},
++#else
      {"hw.machine", {6, 1}, [] { return str(loader::is_macos() ? "arm64" : identity::get().machine); }},
 -    {"hw.model", {6, 2}, [] { return str(loader::is_macos() ? "MacBookAir10,1" : identity::get().board); }},
 +    {"hw.model", {6, 2}, [] { return str(loader::is_macos() ? identity::get().machine : identity::get().board); }},
++#endif
      {"hw.ncpu", {6, 3}, [] { return i32(ncpu()); }},
      {"hw.byteorder", {6, 4}, [] { return i32(1234); }},
      {"hw.physmem", {6, 5}, [] { return i32(memsize() > 0x7fffffff ? 0x7fffffff : memsize()); }},
-@@ -162,7 +168,11 @@ const Entry kEntries[] = {
+@@ -162,7 +173,11 @@ const Entry kEntries[] = {
      {"hw.physicalcpu_max", {0}, [] { return i32(ncpu()); }},
      {"hw.logicalcpu", {0}, [] { return i32(ncpu()); }},
      {"hw.logicalcpu_max", {0}, [] { return i32(ncpu()); }},
@@ -117,7 +123,7 @@ index 011d54f..1fa5d08 100644
      {"hw.cpusubtype", {0}, [] { return i32(2); }},
      {"hw.cpu64bit_capable", {0}, [] { return i32(1); }},
      {"hw.cpufamily", {0}, [] { return i32(static_cast<int32_t>(loader::is_macos() ? 0x1b588bb3u : 0xda33d83du)); }},
-@@ -173,8 +183,8 @@ const Entry kEntries[] = {
+@@ -173,8 +188,8 @@ const Entry kEntries[] = {
      {"hw.l2cachesize", {0}, [] { return i64(4194304); }},
      {"hw.tbfrequency", {0}, [] { return i64(commpage::kFrequency); }},
      {"hw.pagesize32", {0}, [] { return i64(16384); }},
@@ -128,7 +134,7 @@ index 011d54f..1fa5d08 100644
      {"hw.nperflevels", {0}, [] { return i32(cpu_topo::info().heterogeneous ? 2 : 1); }},
      {"hw.perflevel0.name", {0}, [] { return str("Performance"); }},
      {"hw.perflevel0.physicalcpu", {0}, [] { return i32(cpu_topo::info().p_cpus); }},
-@@ -194,6 +204,7 @@ const Entry kEntries[] = {
+@@ -194,6 +209,7 @@ const Entry kEntries[] = {
      {"hw.perflevel1.l1icachesize", {0}, [] { return i32(131072); }},
      {"hw.perflevel1.l1dcachesize", {0}, [] { return i32(65536); }},
      {"hw.perflevel1.l2cachesize", {0}, [] { return i32(4194304); }},
@@ -136,7 +142,7 @@ index 011d54f..1fa5d08 100644
      {"hw.optional.arm64", {0}, [] { return i32(1); }},
      {"hw.optional.neon", {0}, [] { return i32(1); }},
      {"hw.optional.floatingpoint", {0}, [] { return i32(1); }},
-@@ -228,6 +239,15 @@ const Entry kEntries[] = {
+@@ -228,6 +244,15 @@ const Entry kEntries[] = {
      {"hw.optional.arm.FEAT_SME2", {0}, [] { return i32(0); }},
      {"hw.optional.arm.FEAT_PAuth", {0}, [] { return i32(hwcap(HWCAP_PACA)); }},
      {"hw.optional.amx_version", {0}, [] { return i32(0); }},
@@ -152,7 +158,7 @@ index 011d54f..1fa5d08 100644
      {"vm.memory_pressure", {0}, [] { return i32(proc::memorystatus_level() < 25 ? 1 : 0); }},
      {"kern.memorystatus_vm_pressure_level", {0}, [] {
        int32_t lvl = proc::memorystatus_level();
-@@ -250,7 +270,11 @@ const Entry kEntries[] = {
+@@ -250,7 +275,11 @@ const Entry kEntries[] = {
      {"vm.vm_page_free_target", {0}, [] { return i32(4000); }},
      {"vm.shared_region_pager_reclaimed", {0}, [] { return i32(0); }},
      {"vm.malloc_ranges", {0}, [] { return str("0x400000000:0x500000000 0x780000000:0xfc0000000"); }},
@@ -165,7 +171,7 @@ index 011d54f..1fa5d08 100644
      {"machdep.wake_abstime", {0}, [] { return i64(0); }},
      {"machdep.wake_conttime", {0}, [] { return i64(0); }},
      {"security.mac.amfi.developer_mode_status", {0}, [] { return i32(1); }},
-@@ -352,7 +376,11 @@ Sys read_proc_cputype(int32_t target, uint64_t oldp, uint64_t oldlenp, uint64_t
+@@ -352,7 +381,11 @@ Sys read_proc_cputype(int32_t target, uint64_t oldp, uint64_t oldlenp, uint64_t
    if (target <= 0 || proc::task_of_pid(target) < 0) return Sys::fail(d::ESRCH_);
    if (identity::ios() && proc::cred().euid != 0 && target != proc::self_pid())
      return Sys::fail(d::ESRCH_);
@@ -177,7 +183,7 @@ index 011d54f..1fa5d08 100644
    return read_value(cpu_type, oldp, oldlenp);
  }
  
-@@ -502,13 +530,21 @@ Sys dyn_read(const Dyn& dv, uint64_t oldp, uint64_t oldlenp) {
+@@ -502,13 +535,21 @@ Sys dyn_read(const Dyn& dv, uint64_t oldp, uint64_t oldlenp) {
  bool copy_in(void* dst, uint64_t src, size_t n) {
    if (!vm::range_in_guest(src, n)) return false;
    iovec local{dst, n}, remote{reinterpret_cast<void*>(src), n};
@@ -542,6 +548,61 @@ index 58fe734..3beb39d 100644
      uint32_t w = 0, h = 0;
      uint64_t hash = scan(&out, &w, &h);
      if (!hash || hash == sent_hash) continue;  // nothing to show, or the same picture again
+diff --git a/kernel/identity.cpp b/kernel/identity.cpp
+index d060cb2..94cc845 100644
+--- a/kernel/identity.cpp
++++ b/kernel/identity.cpp
+@@ -41,27 +41,35 @@ const Identity& get() {
+   if (g_loaded) return g_id;
+   g_loaded = true;
+   char hp[path::kMax];
+-  if (path::resolve("/System/Library/Caches/idroid/identity", true, hp) != 0) return g_id;
+-  int fd = open(hp, O_RDONLY | O_CLOEXEC);
+-  if (fd < 0) return g_id;
+-  char buf[2048];
+-  ssize_t n = read(fd, buf, sizeof buf - 1);
+-  close(fd);
+-  if (n <= 0) return g_id;
+-  buf[n] = 0;
+-  for (char* line = buf; line && *line;) {
+-    char* nl = strchr(line, '\n');
+-    if (nl) *nl = 0;
+-    if (char* eq = strchr(line, '=')) {
+-      *eq = 0;
+-      apply(line, eq + 1);
++  if (path::resolve("/System/Library/Caches/idroid/identity", true, hp) == 0) {
++    int fd = open(hp, O_RDONLY | O_CLOEXEC);
++    if (fd >= 0) {
++      char buf[2048];
++      ssize_t n = read(fd, buf, sizeof buf - 1);
++      close(fd);
++      if (n > 0) {
++        buf[n] = 0;
++        for (char* line = buf; line && *line;) {
++          char* nl = strchr(line, '\n');
++          if (nl) *nl = 0;
++          if (char* eq = strchr(line, '=')) {
++            *eq = 0;
++            apply(line, eq + 1);
++          }
++          line = nl ? nl + 1 : nullptr;
++        }
++      }
+     }
+-    line = nl ? nl + 1 : nullptr;
+   }
+   if (!g_id.panel_width || !g_id.panel_height || !g_id.panel_ppi) {
+     Identity phone;
+     g_id.panel_width = phone.panel_width, g_id.panel_height = phone.panel_height, g_id.panel_ppi = phone.panel_ppi;
+   }
++  // Optional GhostMac declarative profile overrides via environment variables.
++  if (const char* v = getenv("GHOSTMAC_MODEL"); v && *v) set(g_id.machine, sizeof g_id.machine, v);
++  if (const char* v = getenv("GHOSTMAC_BOARD"); v && *v) set(g_id.board, sizeof g_id.board, v);
++  if (const char* v = getenv("GHOSTMAC_TARGET_TYPE"); v && *v) set(g_id.target_type, sizeof g_id.target_type, v);
++  if (const char* v = getenv("GHOSTMAC_HOSTNAME"); v && *v) set(g_id.hostname, sizeof g_id.hostname, v);
+   return g_id;
+ }
+ 
 diff --git a/kernel/isa_compat.cpp b/kernel/isa_compat.cpp
 index b1ba354..5cdac0e 100644
 --- a/kernel/isa_compat.cpp
