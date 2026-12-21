@@ -319,6 +319,12 @@ static void dispatch_darwin_x86_64(GhostMacX86_64Regs* r) {
                 char* const* genvp = (char* const*)(uintptr_t)sc.args[2];
                 char* new_argv[128];
                 int k = 0;
+                const char* exec_bin = g_self_exe;
+                if (access("/mnt/rosetta/rosetta", X_OK) == 0 &&
+                    access("/proc/sys/fs/binfmt_misc/rosetta", F_OK) != 0) {
+                    exec_bin = "/mnt/rosetta/rosetta";
+                    new_argv[k++] = (char*)exec_bin;
+                }
                 new_argv[k++] = g_self_exe;
                 if (g_root_prefix[0]) {
                     new_argv[k++] = "--root";
@@ -335,7 +341,7 @@ static void dispatch_darwin_x86_64(GhostMacX86_64Regs* r) {
                 sigaddset(&unblock, SIGILL);
                 sigaddset(&unblock, SIGSEGV);
                 sigprocmask(SIG_UNBLOCK, &unblock, NULL);
-                execve(g_self_exe, new_argv, genvp ? genvp : environ);
+                execve(exec_bin, new_argv, genvp ? genvp : environ);
                 ghostmac_apply_x86_64_result(r, (uint64_t)errno, 0, true);
                 return;
             }
@@ -913,8 +919,44 @@ static void sigill_handler(int sig, siginfo_t* si, void* uctx_void) {
             uc->uc_mcontext.gregs[REG_RIP] = (greg_t)(rip + 2);
             return;
         }
+        // Emulate x86_64 `sidt` (0F 01 /1), used by macOS libsystem_platform _os_cpu_number()
+        // when running under Apple Linux Rosetta 2 (which traps sidt with SIGILL).
+        if (insn[0] == 0x0F && insn[1] == 0x01 && ((insn[2] >> 3) & 7) == 1) {
+            uint8_t mod = (insn[2] >> 6) & 3;
+            uint8_t rm  = insn[2] & 7;
+            uint64_t addr = 0;
+            size_t ilen = 3;
+            uint64_t base_reg = 0;
+            if (rm == 4) { // SIB byte (typically (%rsp) = 0x24)
+                uint8_t sib = insn[3];
+                ilen = 4;
+                if ((sib & 7) == 4) base_reg = (uint64_t)uc->uc_mcontext.gregs[REG_RSP];
+                else if ((sib & 7) == 5) base_reg = (uint64_t)uc->uc_mcontext.gregs[REG_RBP];
+            } else if (rm == 5) {
+                base_reg = (uint64_t)uc->uc_mcontext.gregs[REG_RBP];
+            } else if (rm == 0) base_reg = (uint64_t)uc->uc_mcontext.gregs[REG_RAX];
+            else if (rm == 1) base_reg = (uint64_t)uc->uc_mcontext.gregs[REG_RCX];
+            else if (rm == 2) base_reg = (uint64_t)uc->uc_mcontext.gregs[REG_RDX];
+            else if (rm == 3) base_reg = (uint64_t)uc->uc_mcontext.gregs[REG_RBX];
+            else if (rm == 6) base_reg = (uint64_t)uc->uc_mcontext.gregs[REG_RSI];
+            else if (rm == 7) base_reg = (uint64_t)uc->uc_mcontext.gregs[REG_RDI];
+            int64_t disp = 0;
+            if (mod == 1) { disp = (int8_t)insn[ilen]; ilen += 1; }
+            else if (mod == 2) { int32_t d32 = 0; memcpy(&d32, insn + ilen, 4); disp = d32; ilen += 4; }
+            addr = (uint64_t)((int64_t)base_reg + disp);
+            if (addr > 0x1000) memset((void*)(uintptr_t)addr, 0, 10);
+            uc->uc_mcontext.gregs[REG_RIP] = (greg_t)(rip + ilen);
+            return;
+        }
     }
-    log_str("[ikernel-x86_64] FATAL SIGILL outside patched syscall site\n");
+    {
+        char fb[192];
+        const uint8_t* p = (const uint8_t*)(uintptr_t)rip;
+        int fn = snprintf(fb, sizeof(fb),
+                          "[ikernel-x86_64] FATAL SIGILL at RIP=0x%llx (in_exec=%d) insn=%02x %02x %02x %02x\n",
+                          (unsigned long long)rip, in_exec_range(rip), p[0], p[1], p[2], p[3]);
+        if (fn > 0) (void)write(2, fb, (size_t)fn);
+    }
     syscall(SYS_exit_group, 132);
     _exit(132);
 }
@@ -1013,7 +1055,9 @@ static int load_macho_image(const char* path, uint64_t slide, int patch_syscalls
 int main(int argc, char** argv) {
     ssize_t exelen = readlink("/proc/self/exe", g_self_exe, sizeof(g_self_exe) - 1);
     if (exelen > 0) g_self_exe[exelen] = '\0';
-    else snprintf(g_self_exe, sizeof(g_self_exe), "%s", argv[0]);
+    if (exelen <= 0 || strstr(g_self_exe, "rosetta") != NULL) {
+        snprintf(g_self_exe, sizeof(g_self_exe), "%s", argv[0]);
+    }
 
     int argi = 1;
     while (argi < argc && argv[argi][0] == '-') {
