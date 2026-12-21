@@ -1,6 +1,7 @@
 import AppKit
 import SwiftUI
 
+@MainActor
 final class ContentUIState: ObservableObject {
     @Published var showingCreateSheet = false
     @Published var editingVM: GhostVMConfig? = nil
