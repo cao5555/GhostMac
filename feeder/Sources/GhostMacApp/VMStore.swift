@@ -126,6 +126,89 @@ final class VMStore: ObservableObject {
         addVM(vm)
     }
 
+    func importLocalVMFromPanel() {
+        let panel = NSOpenPanel()
+        panel.title = "Import Local Virtual Machine"
+        panel.message = "Select a local disk image (.dmg, .img, .ipsw, .raw), VM config (.json), or rootfs directory"
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = false
+        let downloadsDir = URL(fileURLWithPath: "\(workspaceRoot)/downloads")
+        if FileManager.default.fileExists(atPath: downloadsDir.path) {
+            panel.directoryURL = downloadsDir
+        }
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        importLocalVM(from: url)
+    }
+
+    func importLocalVM(from url: URL) {
+        let path = url.path
+        let ext = url.pathExtension.lowercased()
+        let lowerName = url.lastPathComponent.lowercased()
+
+        // 1. JSON VM config import
+        if ext == "json", let data = try? Data(contentsOf: url) {
+            if let list = try? JSONDecoder().decode([GhostVMConfig].self, from: data), !list.isEmpty {
+                for var item in list {
+                    item.id = UUID()
+                    addVM(item)
+                }
+                statusLog = "Imported \(list.count) VM(s) from \(url.lastPathComponent)"
+                return
+            } else if var single = try? JSONDecoder().decode(GhostVMConfig.self, from: data) {
+                single.id = UUID()
+                addVM(single)
+                statusLog = "Imported \(single.name)"
+                return
+            }
+        }
+
+        // 2. Auto-detect disk size (fallback 32 GB)
+        let attrs = try? FileManager.default.attributesOfItem(atPath: path)
+        let bytes = (attrs?[.size] as? NSNumber)?.int64Value ?? 0
+        let detectedGB = max(16, min(512, Int(max(1, bytes / (1024 * 1024 * 1024)))))
+        let baseName = url.deletingPathExtension().lastPathComponent
+
+        // 3. Auto-detect Catalina / Mojave x86_64 vs ARM64 macOS
+        let isCatalina = lowerName.contains("catalina") || lowerName.contains("10.15") || (ext == "dmg" && lowerName.contains("basesystem"))
+        let isMojave = lowerName.contains("mojave") || lowerName.contains("10.14")
+
+        if isCatalina || isMojave {
+            let preset = IdentityPreset.all.first(where: { $0.id == "mbp16-catalina-i9" }) ?? IdentityPreset.all[0]
+            let vm = GhostVMConfig(
+                name: isCatalina ? "macOS 10.15.7 Catalina (Rosetta 2)" : "macOS 10.14.6 Mojave (Rosetta 2)",
+                macOSVersion: isCatalina
+                    ? "macOS 10.15.7 (Catalina — x86_64 Rosetta 2 + Metal)"
+                    : "macOS 10.14.6 (Mojave — x86_64 Experimental)",
+                macOSBuild: isCatalina ? "19H2026" : "18G9323",
+                model: preset.model,
+                cpuBrand: preset.cpuBrand,
+                board: preset.board,
+                targetType: preset.targetType,
+                hostname: preset.hostname,
+                serial: "C02GHOSTX86",
+                memoryGB: 4,
+                diskGB: max(32, detectedGB),
+                vcpus: 4,
+                panelWidth: 1280,
+                panelHeight: 800,
+                panelPPI: 144,
+                dynamicIsland: .off,
+                gpuOptimization: .auto,
+                diskImagePath: path,
+                panelPort: 27042
+            )
+            addVM(vm)
+            statusLog = "Imported \(vm.name)"
+        } else {
+            var vm = GhostVMConfig.defaultTouchMac(diskPath: path)
+            vm.name = baseName.isEmpty ? "Imported macOS VM" : baseName
+            vm.diskGB = max(32, detectedGB)
+            addVM(vm)
+            statusLog = "Imported \(vm.name)"
+        }
+    }
+
     // MARK: - Lifecycle Actions (Start / Restart / Shut Down)
 
     func startVM(_ vm: GhostVMConfig) {

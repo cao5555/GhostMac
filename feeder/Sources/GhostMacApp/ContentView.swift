@@ -131,14 +131,23 @@ struct ContentView: View {
         .listStyle(.sidebar)
         .navigationSplitViewColumnWidth(min: 220, ideal: 260, max: 320)
         .safeAreaInset(edge: .bottom) {
-            HStack {
-                Button {
-                    ui.showingCreateSheet = true
-                } label: {
-                    Label("New VM", systemImage: "plus")
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 8) {
+                    Button {
+                        ui.showingCreateSheet = true
+                    } label: {
+                        Label("New VM", systemImage: "plus")
+                    }
+                    .buttonStyle(.borderedProminent)
+                    Button {
+                        store.importLocalVMFromPanel()
+                    } label: {
+                        Label("Import…", systemImage: "square.and.arrow.down")
+                    }
+                    .buttonStyle(.bordered)
+                    .help("Import a local VM image (.dmg, .img, .ipsw) or VM config (.json)")
+                    Spacer()
                 }
-                .buttonStyle(.borderedProminent)
-                Spacer()
                 Text(store.statusLog)
                     .font(.caption2)
                     .foregroundStyle(.secondary)
@@ -211,6 +220,17 @@ struct ContentView: View {
                         .padding(.vertical, 6)
                 }
                 .buttonStyle(.borderedProminent)
+                .controlSize(.large)
+
+                Button {
+                    store.importLocalVMFromPanel()
+                } label: {
+                    Label("Import Local VM…", systemImage: "square.and.arrow.down")
+                        .font(.headline)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                }
+                .buttonStyle(.bordered)
                 .controlSize(.large)
 
                 if store.vms.isEmpty {
