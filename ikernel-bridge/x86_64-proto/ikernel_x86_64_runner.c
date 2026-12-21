@@ -270,6 +270,16 @@ static void dispatch_darwin_x86_64(GhostMacX86_64Regs* r) {
             case 372: // thread_selfid
                 ghostmac_apply_x86_64_result(r, (uint64_t)syscall(SYS_gettid), 0, false);
                 return;
+            case 500: { // getentropy(buf, size)
+                ssize_t n = syscall(SYS_getrandom, (void*)(uintptr_t)sc.args[0], (size_t)sc.args[1], 0);
+                ghostmac_apply_x86_64_result(r, n < 0 ? (uint64_t)errno : 0, 0, n < 0);
+                return;
+            }
+            case 520: // terminate_with_payload
+            case 521: // abort_with_payload
+                log_str("[ikernel-x86_64] guest abort_with_payload -> exiting(134)\n");
+                syscall(SYS_exit_group, 134);
+                _exit(134);
             default:
                 ghostmac_apply_x86_64_result(r, 78 /* Darwin ENOSYS */, 0, true);
                 return;
@@ -277,6 +287,18 @@ static void dispatch_darwin_x86_64(GhostMacX86_64Regs* r) {
     } else if (sc.syscall_class == DARWIN_SYSCALL_CLASS_MACH) {
         if (g_trace) log_num("[ikernel-x86_64] Mach #", sc.number);
         switch (sc.number) {
+            case 14: { // _kernelrpc_mach_vm_allocate_trap(target, addr_ptr, size, flags)
+                uint64_t* addr_ptr = (uint64_t*)(uintptr_t)sc.args[1];
+                size_t sz = (size_t)sc.args[2];
+                void* p = mmap(NULL, sz ? sz : 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+                if (p == MAP_FAILED) {
+                    ghostmac_apply_x86_64_result(r, 3 /* KERN_NO_SPACE */, 0, false);
+                } else {
+                    if (addr_ptr) *addr_ptr = (uint64_t)(uintptr_t)p;
+                    ghostmac_apply_x86_64_result(r, 0 /* KERN_SUCCESS */, 0, false);
+                }
+                return;
+            }
             case 26: ghostmac_apply_x86_64_result(r, 0x103, 0, false); return; // mach_reply_port
             case 27: ghostmac_apply_x86_64_result(r, 0x203, 0, false); return; // thread_self_trap
             case 28: ghostmac_apply_x86_64_result(r, 0x303, 0, false); return; // task_self_trap
@@ -301,6 +323,7 @@ static void sigsegv_handler(int sig, siginfo_t* si, void* uctx_void) {
     _exit(139);
 }
 
+__attribute__((force_align_arg_pointer))
 static void sigill_handler(int sig, siginfo_t* si, void* uctx_void) {
     (void)sig; (void)si;
     ucontext_t* uc = (ucontext_t*)uctx_void;
@@ -487,24 +510,38 @@ int main(int argc, char** argv) {
         *(uint8_t*)(cp + 0x35)  = 6;         // _COMM_PAGE_PHYSICAL_CPUS
         *(uint8_t*)(cp + 0x36)  = 6;         // _COMM_PAGE_LOGICAL_CPUS
         *(uint64_t*)(cp + 0x38) = 8ULL << 30; // _COMM_PAGE_MEMORY_SIZE (8 GB)
-        *(uint8_t*)(cp + 0xC0)  = 12;        // _COMM_PAGE_USER_PAGE_SHIFT_64 (4 KiB)
-        *(uint8_t*)(cp + 0xC1)  = 12;        // _COMM_PAGE_KERNEL_PAGE_SHIFT_64
+        // _COMM_PAGE_NEWTIMEOFDAY_DATA / _COMM_PAGE_NT_* at 0x50..0x6F (used by _mach_absolute_time)
+        *(uint64_t*)(cp + 0x50) = 0;           // nt_tsc_base
+        *(uint32_t*)(cp + 0x58) = 0x10000000u; // nt_scale
+        *(uint32_t*)(cp + 0x5C) = 0;           // nt_shift
+        *(uint64_t*)(cp + 0x60) = 1;           // nt_ns_base
+        *(uint32_t*)(cp + 0x68) = 1;           // nt_generation (nonzero unlocks _mach_absolute_time)
+        *(uint8_t*)(cp + 0xC0)  = 12;          // _COMM_PAGE_USER_PAGE_SHIFT_64 (4 KiB)
+        *(uint8_t*)(cp + 0xC1)  = 12;          // _COMM_PAGE_KERNEL_PAGE_SHIFT_64
         mprotect(commpage, 4096, PROT_READ);
     }
 
     void* tsd_page = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (tsd_page != MAP_FAILED) (void)syscall(SYS_arch_prctl, ARCH_SET_GS, tsd_page);
 
+    // Install dedicated 64 KiB altstack so SIGILL handler always has 16-byte aligned RSP
+    static uint8_t alt_stack_mem[65536] __attribute__((aligned(16)));
+    stack_t ss;
+    ss.ss_sp = alt_stack_mem;
+    ss.ss_size = sizeof(alt_stack_mem);
+    ss.ss_flags = 0;
+    (void)sigaltstack(&ss, NULL);
+
     struct sigaction sa;
     memset(&sa, 0, sizeof(sa));
     sa.sa_sigaction = sigill_handler;
-    sa.sa_flags = SA_SIGINFO;
+    sa.sa_flags = SA_SIGINFO | SA_ONSTACK;
     if (sigaction(SIGILL, &sa, NULL) != 0) { perror("sigaction"); return 1; }
 
     struct sigaction sa_segv;
     memset(&sa_segv, 0, sizeof(sa_segv));
     sa_segv.sa_sigaction = sigsegv_handler;
-    sa_segv.sa_flags = SA_SIGINFO;
+    sa_segv.sa_flags = SA_SIGINFO | SA_ONSTACK;
     (void)sigaction(SIGSEGV, &sa_segv, NULL);
 
     size_t stack_sz = 2 * 1024 * 1024;
