@@ -23,6 +23,7 @@
 #include <ucontext.h>
 #include <unistd.h>
 #include "x86_64_abi.h"
+#include "dyld_cache_x86_64.h"
 
 #define ARCH_SET_GS   0x1001
 #define MH_MAGIC_64   0xFEEDFACFu
@@ -62,6 +63,7 @@ static ExecRange g_exec_ranges[MAX_EXEC_RANGES];
 static size_t g_exec_count = 0;
 static const char* g_root_prefix = "";
 static int g_trace = 0;
+static uint64_t g_shared_cache_base = 0;
 
 static void add_exec_range(uint64_t start, uint64_t end) {
     if (g_exec_count < MAX_EXEC_RANGES) {
@@ -173,20 +175,95 @@ static void dispatch_darwin_x86_64(GhostMacX86_64Regs* r) {
                 if (sc.args[2] && sc.args[3] >= 4) *(uint32_t*)(uintptr_t)sc.args[2] = 0x1u;
                 ghostmac_apply_x86_64_result(r, 0, 0, false);
                 return;
-            case 197: { // mmap
-                void* p = mmap((void*)(uintptr_t)sc.args[0], (size_t)sc.args[1], (int)sc.args[2],
-                               ((int)sc.args[3] & 0x1000 ? MAP_ANONYMOUS : 0) | MAP_PRIVATE,
-                               (int)sc.args[4], (off_t)sc.args[5]);
-                if (p == MAP_FAILED) ghostmac_apply_x86_64_result(r, (uint64_t)errno, 0, true);
-                else                 ghostmac_apply_x86_64_result(r, (uint64_t)(uintptr_t)p, 0, false);
+            case 197: { // mmap (auto-patch PROT_EXEC mappings for Darwin `syscall` 0F 05)
+                int req_prot = (int)sc.args[2];
+                int is_exec = (req_prot & PROT_EXEC) != 0;
+                int map_flags = ((int)sc.args[3] & 0x1000 ? MAP_ANONYMOUS : 0) | MAP_PRIVATE;
+                if ((int)sc.args[3] & 0x10) map_flags |= MAP_FIXED;
+                void* p = mmap((void*)(uintptr_t)sc.args[0], (size_t)sc.args[1],
+                               is_exec ? (PROT_READ | PROT_WRITE) : req_prot,
+                               map_flags, (int)sc.args[4], (off_t)sc.args[5]);
+                if (p == MAP_FAILED) {
+                    ghostmac_apply_x86_64_result(r, (uint64_t)errno, 0, true);
+                } else {
+                    if (is_exec && sc.args[1] >= 2) {
+                        uint8_t* b = (uint8_t*)p;
+                        add_exec_range((uint64_t)(uintptr_t)p, (uint64_t)(uintptr_t)p + sc.args[1]);
+                        for (size_t k = 0; k + 1 < (size_t)sc.args[1]; ++k) {
+                            if (b[k] == 0x0F && b[k + 1] == 0x05) { b[k] = 0x0F; b[k + 1] = 0x0B; }
+                        }
+                        mprotect(p, (size_t)sc.args[1], req_prot);
+                    }
+                    ghostmac_apply_x86_64_result(r, (uint64_t)(uintptr_t)p, 0, false);
+                }
                 return;
             }
-            case 294: // shared_region_check_np -> EINVAL (triggers dyld fallback or cache mount)
-                ghostmac_apply_x86_64_result(r, 22 /* EINVAL */, 0, true);
+            case 202: { // sysctl(name, namelen, oldp, oldlenp, newp, newlen)
+                const int32_t* mib = (const int32_t*)(uintptr_t)sc.args[0];
+                uint32_t namelen = (uint32_t)sc.args[1];
+                void* oldp = (void*)(uintptr_t)sc.args[2];
+                size_t* oldlenp = (size_t*)(uintptr_t)sc.args[3];
+                if (mib && namelen >= 2 && oldlenp) {
+                    if (mib[0] == 6 && mib[1] == 1) { // CTL_HW, HW_MACHINE -> "x86_64"
+                        const char* s = "x86_64";
+                        size_t len = 7;
+                        if (oldp && *oldlenp >= len) memcpy(oldp, s, len);
+                        *oldlenp = len;
+                        ghostmac_apply_x86_64_result(r, 0, 0, false);
+                        return;
+                    } else if (mib[0] == 6 && mib[1] == 7) { // CTL_HW, HW_PAGESIZE -> 4096
+                        uint32_t ps = 4096;
+                        if (oldp && *oldlenp >= 4) memcpy(oldp, &ps, 4);
+                        *oldlenp = 4;
+                        ghostmac_apply_x86_64_result(r, 0, 0, false);
+                        return;
+                    } else if (mib[0] == 1 && mib[1] == 2) { // CTL_KERN, KERN_OSRELEASE -> "19.6.0" (Catalina 10.15.7)
+                        const char* s = "19.6.0";
+                        size_t len = 7;
+                        if (oldp && *oldlenp >= len) memcpy(oldp, s, len);
+                        *oldlenp = len;
+                        ghostmac_apply_x86_64_result(r, 0, 0, false);
+                        return;
+                    }
+                }
+                ghostmac_apply_x86_64_result(r, 2 /* ENOENT */, 0, true);
                 return;
+            }
+            case 294: { // shared_region_check_np(uint64_t *start_address)
+                if (g_shared_cache_base && sc.args[0]) {
+                    *(uint64_t*)(uintptr_t)sc.args[0] = g_shared_cache_base;
+                    ghostmac_apply_x86_64_result(r, 0, 0, false);
+                } else {
+                    ghostmac_apply_x86_64_result(r, 22 /* EINVAL */, 0, true);
+                }
+                return;
+            }
             case 327: // issetugid -> 0
                 ghostmac_apply_x86_64_result(r, 0, 0, false);
                 return;
+            case 338: // stat64(path, buf)
+            case 340: { // lstat64(path, buf)
+                char hp[512];
+                resolve_guest_path((const char*)(uintptr_t)sc.args[0], hp, sizeof(hp));
+                struct stat st;
+                int rc = (sc.number == 340) ? lstat(hp, &st) : stat(hp, &st);
+                if (rc < 0) ghostmac_apply_x86_64_result(r, (uint64_t)errno, 0, true);
+                else {
+                    linux_stat_to_darwin_stat64(&st, (DarwinStat64*)(uintptr_t)sc.args[1]);
+                    ghostmac_apply_x86_64_result(r, 0, 0, false);
+                }
+                return;
+            }
+            case 339: { // fstat64(fd, buf)
+                struct stat st;
+                int rc = fstat((int)sc.args[0], &st);
+                if (rc < 0) ghostmac_apply_x86_64_result(r, (uint64_t)errno, 0, true);
+                else {
+                    linux_stat_to_darwin_stat64(&st, (DarwinStat64*)(uintptr_t)sc.args[1]);
+                    ghostmac_apply_x86_64_result(r, 0, 0, false);
+                }
+                return;
+            }
             case 366: // bsdthread_register
                 ghostmac_apply_x86_64_result(r, 0x40000000ULL, 0, false);
                 return;
@@ -208,6 +285,20 @@ static void dispatch_darwin_x86_64(GhostMacX86_64Regs* r) {
         }
     }
     ghostmac_apply_x86_64_result(r, 78, 0, true);
+}
+
+static void sigsegv_handler(int sig, siginfo_t* si, void* uctx_void) {
+    (void)sig;
+    ucontext_t* uc = (ucontext_t*)uctx_void;
+    char buf[160];
+    int n = snprintf(buf, sizeof(buf),
+                     "[ikernel-x86_64] SIGSEGV at RIP=0x%llx fault_addr=0x%llx RSP=0x%llx\n",
+                     (unsigned long long)uc->uc_mcontext.gregs[REG_RIP],
+                     (unsigned long long)(uintptr_t)si->si_addr,
+                     (unsigned long long)uc->uc_mcontext.gregs[REG_RSP]);
+    if (n > 0) (void)write(2, buf, (size_t)n);
+    syscall(SYS_exit_group, 139);
+    _exit(139);
 }
 
 static void sigill_handler(int sig, siginfo_t* si, void* uctx_void) {
@@ -363,6 +454,15 @@ int main(int argc, char** argv) {
     uint64_t entry_rip = main_img.entry_rip;
     int using_dyld = 0;
     if (main_img.dylinker[0]) {
+        // Attempt to pre-map macOS 10.13-10.15 dyld_shared_cache_x86_64(h) if present in --root
+        if (g_root_prefix[0]) {
+            char cache_path[512];
+            snprintf(cache_path, sizeof(cache_path), "%s/System/Library/dyld/dyld_shared_cache_x86_64h", g_root_prefix);
+            if (map_dyld_shared_cache_x86_64(cache_path, &g_shared_cache_base, add_exec_range) != 0) {
+                snprintf(cache_path, sizeof(cache_path), "%s/System/Library/dyld/dyld_shared_cache_x86_64", g_root_prefix);
+                (void)map_dyld_shared_cache_x86_64(cache_path, &g_shared_cache_base, add_exec_range);
+            }
+        }
         char dyld_host[512];
         resolve_guest_path(main_img.dylinker, dyld_host, sizeof(dyld_host));
         LoadedMachO dyld_img;
@@ -375,6 +475,23 @@ int main(int argc, char** argv) {
         }
     }
 
+    // Map Darwin x86_64 commpage at 0x00007FFFFFE00000 (_COMM_PAGE64_BASE_ADDRESS)
+    void* commpage = mmap((void*)0x00007FFFFFE00000ULL, 4096, PROT_READ | PROT_WRITE,
+                          MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
+    if (commpage != MAP_FAILED) {
+        uint8_t* cp = (uint8_t*)commpage;
+        *(uint16_t*)(cp + 0x1E) = 13;        // _COMM_PAGE_VERSION
+        *(uint8_t*)(cp + 0x22)  = 6;         // _COMM_PAGE_NCPUS
+        *(uint32_t*)(cp + 0x20) = 0x0000201F; // _COMM_PAGE_CPU_CAPABILITIES (SSE..SSE4.2)
+        *(uint64_t*)(cp + 0x10) = 0x0000201F; // _COMM_PAGE_CPU_CAPABILITIES64
+        *(uint8_t*)(cp + 0x35)  = 6;         // _COMM_PAGE_PHYSICAL_CPUS
+        *(uint8_t*)(cp + 0x36)  = 6;         // _COMM_PAGE_LOGICAL_CPUS
+        *(uint64_t*)(cp + 0x38) = 8ULL << 30; // _COMM_PAGE_MEMORY_SIZE (8 GB)
+        *(uint8_t*)(cp + 0xC0)  = 12;        // _COMM_PAGE_USER_PAGE_SHIFT_64 (4 KiB)
+        *(uint8_t*)(cp + 0xC1)  = 12;        // _COMM_PAGE_KERNEL_PAGE_SHIFT_64
+        mprotect(commpage, 4096, PROT_READ);
+    }
+
     void* tsd_page = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (tsd_page != MAP_FAILED) (void)syscall(SYS_arch_prctl, ARCH_SET_GS, tsd_page);
 
@@ -384,19 +501,28 @@ int main(int argc, char** argv) {
     sa.sa_flags = SA_SIGINFO;
     if (sigaction(SIGILL, &sa, NULL) != 0) { perror("sigaction"); return 1; }
 
+    struct sigaction sa_segv;
+    memset(&sa_segv, 0, sizeof(sa_segv));
+    sa_segv.sa_sigaction = sigsegv_handler;
+    sa_segv.sa_flags = SA_SIGINFO;
+    (void)sigaction(SIGSEGV, &sa_segv, NULL);
+
     size_t stack_sz = 2 * 1024 * 1024;
     void* stack = mmap(NULL, stack_sz, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     uint64_t* sp = (uint64_t*)(((uint64_t)(uintptr_t)stack + stack_sz - 256) & ~0xFULL);
 
     int guest_argc = argc - argi;
     if (using_dyld) {
-        // Darwin x86_64 dyld initial stack: [mh_addr, argc, argv..., NULL, NULL, apple..., NULL]
+        // Darwin x86_64 dyld initial stack: [mh_addr, argc, argv..., NULL, envp..., NULL, apple..., NULL]
+        static char exec_path_kv[544];
+        snprintf(exec_path_kv, sizeof(exec_path_kv), "executable_path=%s", argv[argi]);
         int k = 0;
         sp[k++] = main_img.mh_addr;
         sp[k++] = (uint64_t)guest_argc;
         for (int a = 0; a < guest_argc; ++a) sp[k++] = (uint64_t)(uintptr_t)argv[argi + a];
         sp[k++] = 0; // end argv
         sp[k++] = 0; // end envp
+        sp[k++] = (uint64_t)(uintptr_t)exec_path_kv;
         sp[k++] = 0; // end apple
     }
 
