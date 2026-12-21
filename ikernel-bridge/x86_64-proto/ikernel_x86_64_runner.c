@@ -20,6 +20,7 @@
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
+#include <sys/uio.h>
 #include <ucontext.h>
 #include <unistd.h>
 #include "x86_64_abi.h"
@@ -58,12 +59,62 @@ typedef struct {
     uint64_t end;
 } ExecRange;
 
-#define MAX_EXEC_RANGES 32
+#define MAX_EXEC_RANGES 512
 static ExecRange g_exec_ranges[MAX_EXEC_RANGES];
 static size_t g_exec_count = 0;
 static const char* g_root_prefix = "";
 static int g_trace = 0;
 static uint64_t g_shared_cache_base = 0;
+static uint64_t g_stack_top = 0;
+
+typedef struct {
+    char sectname[16];
+    char segname[16];
+    uint64_t addr, size;
+    uint32_t offset, align, reloff, nreloc, flags, r1, r2, r3;
+} Section64;
+
+static void add_exec_range(uint64_t start, uint64_t end);
+
+static size_t patch_macho_text_syscalls(uint8_t* base, size_t map_len) {
+    size_t count = 0;
+    if (map_len < sizeof(MachHeader64) || *(uint32_t*)base != MH_MAGIC_64) return 0;
+    const MachHeader64* hdr = (const MachHeader64*)base;
+    size_t pos = sizeof(MachHeader64);
+    for (uint32_t i = 0; i < hdr->ncmds && pos + sizeof(LoadCommand) <= map_len; ++i) {
+        const LoadCommand* lc = (const LoadCommand*)(base + pos);
+        if (lc->cmdsize < sizeof(LoadCommand) || pos + lc->cmdsize > map_len) break;
+        if (lc->cmd == LC_SEGMENT_64 && lc->cmdsize >= sizeof(SegmentCommand64)) {
+            const SegmentCommand64* seg = (const SegmentCommand64*)(base + pos);
+            if (strncmp(seg->segname, "__TEXT", 6) == 0) {
+                const Section64* sects = (const Section64*)(base + pos + sizeof(SegmentCommand64));
+                for (uint32_t s = 0; s < seg->nsects; ++s) {
+                    if (pos + sizeof(SegmentCommand64) + (s + 1) * sizeof(Section64) > map_len) break;
+                    // Only patch pure-instruction sections (S_ATTR_PURE_INSTRUCTIONS = 0x80000000) or __text
+                    if ((sects[s].flags & 0x80000000u) || strncmp(sects[s].sectname, "__text", 6) == 0) {
+                        uint64_t off = sects[s].addr - seg->vmaddr;
+                        uint64_t sz = sects[s].size;
+                        if (off < map_len) {
+                            uint64_t end = off + sz;
+                            if (end > map_len) end = map_len;
+                            add_exec_range((uint64_t)(uintptr_t)(base + off), (uint64_t)(uintptr_t)(base + end));
+                            for (uint64_t k = off; k + 1 < end; ++k) {
+                                if (base[k] == 0x0F && base[k + 1] == 0x05) {
+                                    base[k] = 0x0F;
+                                    base[k + 1] = 0x0B;
+                                    ++count;
+                                }
+                            }
+                        }
+                    }
+                }
+                return count;
+            }
+        }
+        pos += lc->cmdsize;
+    }
+    return count;
+}
 
 static void add_exec_range(uint64_t start, uint64_t end) {
     if (g_exec_count < MAX_EXEC_RANGES) {
@@ -99,7 +150,12 @@ static void log_num(const char* prefix, int64_t v) {
 
 static void resolve_guest_path(const char* guest, char* out, size_t cap) {
     if (g_root_prefix[0] && guest[0] == '/') {
-        snprintf(out, cap, "%s%s", g_root_prefix, guest);
+        size_t plen = strlen(g_root_prefix);
+        if (strncmp(guest, g_root_prefix, plen) == 0 && (guest[plen] == '/' || guest[plen] == '\0')) {
+            snprintf(out, cap, "%s", guest);
+        } else {
+            snprintf(out, cap, "%s%s", g_root_prefix, guest);
+        }
     } else {
         snprintf(out, cap, "%s", guest);
     }
@@ -117,27 +173,38 @@ static void dispatch_darwin_x86_64(GhostMacX86_64Regs* r) {
                 syscall(SYS_exit_group, code);
                 _exit(code);
             }
-            case 3: { // read
+            case 3:    // read
+            case 396: { // read_nocancel
                 ssize_t n = read((int)sc.args[0], (void*)(uintptr_t)sc.args[1], (size_t)sc.args[2]);
                 if (n < 0) ghostmac_apply_x86_64_result(r, (uint64_t)errno, 0, true);
                 else       ghostmac_apply_x86_64_result(r, (uint64_t)n, 0, false);
                 return;
             }
-            case 4: { // write
+            case 4:    // write
+            case 397: { // write_nocancel
                 ssize_t n = write((int)sc.args[0], (const void*)(uintptr_t)sc.args[1], (size_t)sc.args[2]);
                 if (n < 0) ghostmac_apply_x86_64_result(r, (uint64_t)errno, 0, true);
                 else       ghostmac_apply_x86_64_result(r, (uint64_t)n, 0, false);
                 return;
             }
-            case 5: { // open
+            case 5:    // open
+            case 398: { // open_nocancel
                 char hp[512];
-                resolve_guest_path((const char*)(uintptr_t)sc.args[0], hp, sizeof(hp));
+                const char* gp = (const char*)(uintptr_t)sc.args[0];
+                resolve_guest_path(gp ? gp : "", hp, sizeof(hp));
                 int fd = open(hp, (int)sc.args[1] & 3, (mode_t)sc.args[2]);
+                if (g_trace) {
+                    char tb[600];
+                    int tn = snprintf(tb, sizeof(tb), "  open(\"%s\" -> \"%s\", 0x%llx) = %d (errno=%d)\n",
+                                      gp ? gp : "(null)", hp, (unsigned long long)sc.args[1], fd, fd < 0 ? errno : 0);
+                    if (tn > 0) (void)write(2, tb, (size_t)tn);
+                }
                 if (fd < 0) ghostmac_apply_x86_64_result(r, (uint64_t)errno, 0, true);
                 else        ghostmac_apply_x86_64_result(r, (uint64_t)fd, 0, false);
                 return;
             }
-            case 6: { // close
+            case 6:    // close
+            case 399: { // close_nocancel
                 int rc = close((int)sc.args[0]);
                 ghostmac_apply_x86_64_result(r, rc < 0 ? (uint64_t)errno : 0, 0, rc < 0);
                 return;
@@ -151,20 +218,77 @@ static void dispatch_darwin_x86_64(GhostMacX86_64Regs* r) {
             case 25: // geteuid
                 ghostmac_apply_x86_64_result(r, (uint64_t)geteuid(), 0, false);
                 return;
+            case 33: { // access(path, mode)
+                char hp[512];
+                const char* gp = (const char*)(uintptr_t)sc.args[0];
+                resolve_guest_path(gp ? gp : "", hp, sizeof(hp));
+                int rc = access(hp, (int)sc.args[1]);
+                if (g_trace) {
+                    char tb[600];
+                    int tn = snprintf(tb, sizeof(tb), "  access(\"%s\" -> \"%s\", %llu) = %d\n",
+                                      gp ? gp : "(null)", hp, (unsigned long long)sc.args[1], rc);
+                    if (tn > 0) (void)write(2, tb, (size_t)tn);
+                }
+                if (rc < 0) ghostmac_apply_x86_64_result(r, (uint64_t)errno, 0, true);
+                else        ghostmac_apply_x86_64_result(r, 0, 0, false);
+                return;
+            }
             case 43: // getegid
                 ghostmac_apply_x86_64_result(r, (uint64_t)getegid(), 0, false);
                 return;
             case 47: // getgid
                 ghostmac_apply_x86_64_result(r, (uint64_t)getgid(), 0, false);
                 return;
+            case 48: // sigprocmask
+                ghostmac_apply_x86_64_result(r, 0, 0, false);
+                return;
+            case 73: { // munmap
+                int rc = munmap((void*)(uintptr_t)sc.args[0], (size_t)sc.args[1]);
+                ghostmac_apply_x86_64_result(r, rc < 0 ? (uint64_t)errno : 0, 0, rc < 0);
+                return;
+            }
             case 74: { // mprotect
                 int rc = mprotect((void*)(uintptr_t)sc.args[0], (size_t)sc.args[1], (int)sc.args[2]);
                 ghostmac_apply_x86_64_result(r, rc < 0 ? (uint64_t)errno : 0, 0, rc < 0);
                 return;
             }
-            case 92: // fcntl (minimal stub)
+            case 92: { // fcntl
+                int fd = (int)sc.args[0];
+                int cmd = (int)sc.args[1];
+                if (cmd == 50 /* F_GETPATH */ && sc.args[2]) {
+                    char proc_fd[64], real_p[512];
+                    snprintf(proc_fd, sizeof(proc_fd), "/proc/self/fd/%d", fd);
+                    ssize_t n = readlink(proc_fd, real_p, sizeof(real_p) - 1);
+                    if (n > 0) {
+                        real_p[n] = '\0';
+                        const char* out_p = real_p;
+                        size_t plen = strlen(g_root_prefix);
+                        if (plen > 0 && strncmp(real_p, g_root_prefix, plen) == 0 && real_p[plen] == '/') {
+                            out_p = real_p + plen;
+                        }
+                        strncpy((char*)(uintptr_t)sc.args[2], out_p, 1023);
+                        ((char*)(uintptr_t)sc.args[2])[1023] = '\0';
+                        ghostmac_apply_x86_64_result(r, 0, 0, false);
+                        return;
+                    }
+                    ghostmac_apply_x86_64_result(r, 9 /* EBADF */, 0, true);
+                    return;
+                }
                 ghostmac_apply_x86_64_result(r, 0, 0, false);
                 return;
+            }
+            case 120: { // readv
+                ssize_t n = readv((int)sc.args[0], (const struct iovec*)(uintptr_t)sc.args[1], (int)sc.args[2]);
+                if (n < 0) ghostmac_apply_x86_64_result(r, (uint64_t)errno, 0, true);
+                else       ghostmac_apply_x86_64_result(r, (uint64_t)n, 0, false);
+                return;
+            }
+            case 121: { // writev
+                ssize_t n = writev((int)sc.args[0], (const struct iovec*)(uintptr_t)sc.args[1], (int)sc.args[2]);
+                if (n < 0) ghostmac_apply_x86_64_result(r, (uint64_t)errno, 0, true);
+                else       ghostmac_apply_x86_64_result(r, (uint64_t)n, 0, false);
+                return;
+            }
             case 153: { // pread
                 ssize_t n = pread((int)sc.args[0], (void*)(uintptr_t)sc.args[1], (size_t)sc.args[2], (off_t)sc.args[3]);
                 if (n < 0) ghostmac_apply_x86_64_result(r, (uint64_t)errno, 0, true);
@@ -172,27 +296,54 @@ static void dispatch_darwin_x86_64(GhostMacX86_64Regs* r) {
                 return;
             }
             case 169: // csops -> CS_VALID (0x1)
+            case 170: // csops_audittoken -> CS_VALID (0x1)
                 if (sc.args[2] && sc.args[3] >= 4) *(uint32_t*)(uintptr_t)sc.args[2] = 0x1u;
                 ghostmac_apply_x86_64_result(r, 0, 0, false);
                 return;
+            case 194: { // getrlimit(resource, rlp)
+                uint64_t* rlp = (uint64_t*)(uintptr_t)sc.args[1];
+                if (rlp) { rlp[0] = 0x1000000ULL; rlp[1] = 0x1000000ULL; }
+                ghostmac_apply_x86_64_result(r, 0, 0, false);
+                return;
+            }
             case 197: { // mmap (auto-patch PROT_EXEC mappings for Darwin `syscall` 0F 05)
                 int req_prot = (int)sc.args[2];
                 int is_exec = (req_prot & PROT_EXEC) != 0;
-                int map_flags = ((int)sc.args[3] & 0x1000 ? MAP_ANONYMOUS : 0) | MAP_PRIVATE;
+                int is_anon = ((int)sc.args[3] & 0x1000) != 0;
+                int map_flags = (is_anon ? MAP_ANONYMOUS : 0) | MAP_PRIVATE;
                 if ((int)sc.args[3] & 0x10) map_flags |= MAP_FIXED;
+                int fd = is_anon ? -1 : (int)sc.args[4];
+                off_t off = is_anon ? 0 : (off_t)sc.args[5];
                 void* p = mmap((void*)(uintptr_t)sc.args[0], (size_t)sc.args[1],
                                is_exec ? (PROT_READ | PROT_WRITE) : req_prot,
-                               map_flags, (int)sc.args[4], (off_t)sc.args[5]);
+                               map_flags, fd, off);
                 if (p == MAP_FAILED) {
                     ghostmac_apply_x86_64_result(r, (uint64_t)errno, 0, true);
                 } else {
                     if (is_exec && sc.args[1] >= 2) {
+                        size_t scan_len = (size_t)sc.args[1];
+                        if (!is_anon && fd >= 0) {
+                            struct stat st;
+                            if (fstat(fd, &st) == 0 && (off_t)st.st_size > off) {
+                                size_t avail = (size_t)(st.st_size - off);
+                                if (avail < scan_len) scan_len = avail;
+                            }
+                        }
                         uint8_t* b = (uint8_t*)p;
-                        add_exec_range((uint64_t)(uintptr_t)p, (uint64_t)(uintptr_t)p + sc.args[1]);
-                        for (size_t k = 0; k + 1 < (size_t)sc.args[1]; ++k) {
-                            if (b[k] == 0x0F && b[k + 1] == 0x05) { b[k] = 0x0F; b[k + 1] = 0x0B; }
+                        if (scan_len >= sizeof(MachHeader64) && *(uint32_t*)b == MH_MAGIC_64) {
+                            (void)patch_macho_text_syscalls(b, scan_len);
+                        } else {
+                            add_exec_range((uint64_t)(uintptr_t)p, (uint64_t)(uintptr_t)p + scan_len);
+                            for (size_t k = 0; k + 1 < scan_len; ++k) {
+                                if (b[k] == 0x0F && b[k + 1] == 0x05) { b[k] = 0x0F; b[k + 1] = 0x0B; }
+                            }
                         }
                         mprotect(p, (size_t)sc.args[1], req_prot);
+                        if (g_trace) {
+                            char tb[128];
+                            int tn = snprintf(tb, sizeof(tb), "  mmap_exec -> %p (len=0x%llx)\n", p, (unsigned long long)sc.args[1]);
+                            if (tn > 0) (void)write(2, tb, (size_t)tn);
+                        }
                     }
                     ghostmac_apply_x86_64_result(r, (uint64_t)(uintptr_t)p, 0, false);
                 }
@@ -203,6 +354,11 @@ static void dispatch_darwin_x86_64(GhostMacX86_64Regs* r) {
                 uint32_t namelen = (uint32_t)sc.args[1];
                 void* oldp = (void*)(uintptr_t)sc.args[2];
                 size_t* oldlenp = (size_t*)(uintptr_t)sc.args[3];
+                if (g_trace && mib && namelen >= 2) {
+                    char tb[128];
+                    int tn = snprintf(tb, sizeof(tb), "  sysctl(mib=[%d, %d], len=%u)\n", mib[0], mib[1], namelen);
+                    if (tn > 0) (void)write(2, tb, (size_t)tn);
+                }
                 if (mib && namelen >= 2 && oldlenp) {
                     if (mib[0] == 6 && mib[1] == 1) { // CTL_HW, HW_MACHINE -> "x86_64"
                         const char* s = "x86_64";
@@ -211,15 +367,46 @@ static void dispatch_darwin_x86_64(GhostMacX86_64Regs* r) {
                         *oldlenp = len;
                         ghostmac_apply_x86_64_result(r, 0, 0, false);
                         return;
+                    } else if (mib[0] == 6 && (mib[1] == 3 || mib[1] == 25)) { // HW_NCPU / HW_AVAILCPU
+                        uint32_t v = 6;
+                        if (oldp && *oldlenp >= 4) memcpy(oldp, &v, 4);
+                        *oldlenp = 4;
+                        ghostmac_apply_x86_64_result(r, 0, 0, false);
+                        return;
                     } else if (mib[0] == 6 && mib[1] == 7) { // CTL_HW, HW_PAGESIZE -> 4096
                         uint32_t ps = 4096;
                         if (oldp && *oldlenp >= 4) memcpy(oldp, &ps, 4);
                         *oldlenp = 4;
                         ghostmac_apply_x86_64_result(r, 0, 0, false);
                         return;
+                    } else if (mib[0] == 6 && mib[1] == 16) { // CTL_HW, HW_CACHELINE -> 64
+                        uint32_t cl = 64;
+                        if (oldp && *oldlenp >= 4) memcpy(oldp, &cl, 4);
+                        *oldlenp = 4;
+                        ghostmac_apply_x86_64_result(r, 0, 0, false);
+                        return;
+                    } else if (mib[0] == 6 && mib[1] == 24) { // CTL_HW, HW_MEMSIZE -> 8 GiB
+                        uint64_t ms = 8ULL << 30;
+                        if (oldp && *oldlenp >= 8) memcpy(oldp, &ms, 8);
+                        *oldlenp = 8;
+                        ghostmac_apply_x86_64_result(r, 0, 0, false);
+                        return;
                     } else if (mib[0] == 1 && mib[1] == 2) { // CTL_KERN, KERN_OSRELEASE -> "19.6.0" (Catalina 10.15.7)
                         const char* s = "19.6.0";
                         size_t len = 7;
+                        if (oldp && *oldlenp >= len) memcpy(oldp, s, len);
+                        *oldlenp = len;
+                        ghostmac_apply_x86_64_result(r, 0, 0, false);
+                        return;
+                    } else if (mib[0] == 1 && mib[1] == 59) { // CTL_KERN, KERN_USRSTACK64
+                        uint64_t st = g_stack_top;
+                        if (oldp && *oldlenp >= 8) memcpy(oldp, &st, 8);
+                        *oldlenp = 8;
+                        ghostmac_apply_x86_64_result(r, 0, 0, false);
+                        return;
+                    } else if (mib[0] == 1 && mib[1] == 65) { // CTL_KERN, KERN_OSVERSION -> "19H2" (10.15.7)
+                        const char* s = "19H2";
+                        size_t len = 5;
                         if (oldp && *oldlenp >= len) memcpy(oldp, s, len);
                         *oldlenp = len;
                         ghostmac_apply_x86_64_result(r, 0, 0, false);
@@ -241,12 +428,37 @@ static void dispatch_darwin_x86_64(GhostMacX86_64Regs* r) {
             case 327: // issetugid -> 0
                 ghostmac_apply_x86_64_result(r, 0, 0, false);
                 return;
+            case 336: { // proc_info(callnum, pid, flavor, arg, buffer, buffersize)
+                uint32_t callnum = (uint32_t)sc.args[0];
+                uint32_t flavor  = (uint32_t)sc.args[2];
+                void* buf        = (void*)(uintptr_t)sc.args[4];
+                size_t bufsz     = (size_t)sc.args[5];
+                if (buf && bufsz > 0) {
+                    memset(buf, 0, bufsz);
+                    if (callnum == 2 /* PROC_INFO_CALL_PIDINFO */ && flavor == 3 /* PROC_PIDTBSDINFO */ && bufsz >= 32) {
+                        uint32_t* u = (uint32_t*)buf;
+                        u[3] = (uint32_t)getpid();  // pbi_pid
+                        u[4] = (uint32_t)getppid(); // pbi_ppid
+                        u[6] = (uint32_t)getuid();  // pbi_uid
+                        u[7] = (uint32_t)getgid();  // pbi_gid
+                    }
+                }
+                ghostmac_apply_x86_64_result(r, (uint64_t)bufsz, 0, false);
+                return;
+            }
             case 338: // stat64(path, buf)
             case 340: { // lstat64(path, buf)
                 char hp[512];
-                resolve_guest_path((const char*)(uintptr_t)sc.args[0], hp, sizeof(hp));
+                const char* gp = (const char*)(uintptr_t)sc.args[0];
+                resolve_guest_path(gp ? gp : "", hp, sizeof(hp));
                 struct stat st;
                 int rc = (sc.number == 340) ? lstat(hp, &st) : stat(hp, &st);
+                if (g_trace) {
+                    char tb[600];
+                    int tn = snprintf(tb, sizeof(tb), "  stat64(\"%s\" -> \"%s\") = %d (errno=%d)\n",
+                                      gp ? gp : "(null)", hp, rc, rc < 0 ? errno : 0);
+                    if (tn > 0) (void)write(2, tb, (size_t)tn);
+                }
                 if (rc < 0) ghostmac_apply_x86_64_result(r, (uint64_t)errno, 0, true);
                 else {
                     linux_stat_to_darwin_stat64(&st, (DarwinStat64*)(uintptr_t)sc.args[1]);
@@ -257,6 +469,12 @@ static void dispatch_darwin_x86_64(GhostMacX86_64Regs* r) {
             case 339: { // fstat64(fd, buf)
                 struct stat st;
                 int rc = fstat((int)sc.args[0], &st);
+                if (g_trace) {
+                    char tb[128];
+                    int tn = snprintf(tb, sizeof(tb), "  fstat64(fd=%d) = %d (errno=%d)\n",
+                                      (int)sc.args[0], rc, rc < 0 ? errno : 0);
+                    if (tn > 0) (void)write(2, tb, (size_t)tn);
+                }
                 if (rc < 0) ghostmac_apply_x86_64_result(r, (uint64_t)errno, 0, true);
                 else {
                     linux_stat_to_darwin_stat64(&st, (DarwinStat64*)(uintptr_t)sc.args[1]);
@@ -264,8 +482,8 @@ static void dispatch_darwin_x86_64(GhostMacX86_64Regs* r) {
                 }
                 return;
             }
-            case 366: // bsdthread_register
-                ghostmac_apply_x86_64_result(r, 0x40000000ULL, 0, false);
+            case 366: // bsdthread_register (PTHREAD_FEATURE_* mask >= 0x4000001e)
+                ghostmac_apply_x86_64_result(r, 0x4000003fULL, 0, false);
                 return;
             case 372: // thread_selfid
                 ghostmac_apply_x86_64_result(r, (uint64_t)syscall(SYS_gettid), 0, false);
@@ -285,10 +503,23 @@ static void dispatch_darwin_x86_64(GhostMacX86_64Regs* r) {
                 return;
             }
             case 520: // terminate_with_payload
-            case 521: // abort_with_payload
-                log_str("[ikernel-x86_64] guest abort_with_payload -> exiting(134)\n");
+            case 521: { // abort_with_payload(ns, code, payload, payload_sz, reason_str, flags)
+                const char* reason = (const char*)(uintptr_t)sc.args[4];
+                char tb[512];
+                const uint64_t* stk = (const uint64_t*)(uintptr_t)r->rsp;
+                int tn = snprintf(tb, sizeof(tb),
+                                  "[ikernel-x86_64] guest abort_with_payload(ns=%llu, code=0x%llx, reason=\"%s\", rip=0x%llx)\n"
+                                  "  stack: [0]=0x%llx [1]=0x%llx [2]=0x%llx [3]=0x%llx [4]=0x%llx [5]=0x%llx [6]=0x%llx [7]=0x%llx\n",
+                                  (unsigned long long)sc.args[0], (unsigned long long)sc.args[1],
+                                  reason ? reason : "(null)", (unsigned long long)r->rip,
+                                  (unsigned long long)stk[0], (unsigned long long)stk[1],
+                                  (unsigned long long)stk[2], (unsigned long long)stk[3],
+                                  (unsigned long long)stk[4], (unsigned long long)stk[5],
+                                  (unsigned long long)stk[6], (unsigned long long)stk[7]);
+                if (tn > 0) (void)write(2, tb, (size_t)tn);
                 syscall(SYS_exit_group, 134);
                 _exit(134);
+            }
             default:
                 ghostmac_apply_x86_64_result(r, 78 /* Darwin ENOSYS */, 0, true);
                 return;
@@ -296,15 +527,64 @@ static void dispatch_darwin_x86_64(GhostMacX86_64Regs* r) {
     } else if (sc.syscall_class == DARWIN_SYSCALL_CLASS_MACH) {
         if (g_trace) log_num("[ikernel-x86_64] Mach #", sc.number);
         switch (sc.number) {
-            case 14: { // _kernelrpc_mach_vm_allocate_trap(target, addr_ptr, size, flags)
+            case 10: { // _kernelrpc_mach_vm_allocate_trap(target, addr_ptr, size, flags)
                 uint64_t* addr_ptr = (uint64_t*)(uintptr_t)sc.args[1];
                 size_t sz = (size_t)sc.args[2];
-                void* p = mmap(NULL, sz ? sz : 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+                int vm_flags = (int)sc.args[3];
+                void* hint = (!(vm_flags & 1) && addr_ptr && *addr_ptr) ? (void*)(uintptr_t)*addr_ptr : NULL;
+                int mflags = MAP_PRIVATE | MAP_ANONYMOUS | (hint ? MAP_FIXED : 0);
+                void* p = mmap(hint, sz ? sz : 4096, PROT_READ | PROT_WRITE, mflags, -1, 0);
                 if (p == MAP_FAILED) {
                     ghostmac_apply_x86_64_result(r, 3 /* KERN_NO_SPACE */, 0, false);
                 } else {
                     if (addr_ptr) *addr_ptr = (uint64_t)(uintptr_t)p;
                     ghostmac_apply_x86_64_result(r, 0 /* KERN_SUCCESS */, 0, false);
+                }
+                return;
+            }
+            case 12: { // _kernelrpc_mach_vm_deallocate_trap(target, addr, size)
+                if (sc.args[1] && sc.args[2]) (void)munmap((void*)(uintptr_t)sc.args[1], (size_t)sc.args[2]);
+                ghostmac_apply_x86_64_result(r, 0 /* KERN_SUCCESS */, 0, false);
+                return;
+            }
+            case 14: { // _kernelrpc_mach_vm_protect_trap(target, addr, size, set_max, new_prot)
+                int prot = (int)sc.args[4] & (PROT_READ | PROT_WRITE | PROT_EXEC);
+                if (sc.args[1] && sc.args[2]) (void)mprotect((void*)(uintptr_t)sc.args[1], (size_t)sc.args[2], prot);
+                ghostmac_apply_x86_64_result(r, 0 /* KERN_SUCCESS */, 0, false);
+                return;
+            }
+            case 15: { // _kernelrpc_mach_vm_map_trap(target, addr_ptr, size, mask, flags, cur_prot)
+                uint64_t* addr_ptr = (uint64_t*)(uintptr_t)sc.args[1];
+                size_t sz = (size_t)sc.args[2];
+                if (sz == 0) sz = 4096;
+                uint64_t mask = sc.args[3];
+                int vm_flags = (int)sc.args[4];
+                if (g_trace) {
+                    char tb[192];
+                    int tn = snprintf(tb, sizeof(tb), "  mach_vm_map(addr_in=0x%llx sz=0x%zx mask=0x%llx flags=0x%x prot=0x%llx)\n",
+                                      addr_ptr ? (unsigned long long)*addr_ptr : 0ULL, sz,
+                                      (unsigned long long)mask, vm_flags, (unsigned long long)sc.args[5]);
+                    if (tn > 0) (void)write(2, tb, (size_t)tn);
+                }
+                void* hint = (!(vm_flags & 1) && addr_ptr && *addr_ptr) ? (void*)(uintptr_t)*addr_ptr : NULL;
+                if (hint) {
+                    void* p = mmap(hint, sz, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
+                    if (p == MAP_FAILED) {
+                        ghostmac_apply_x86_64_result(r, 3 /* KERN_NO_SPACE */, 0, false);
+                    } else {
+                        if (addr_ptr) *addr_ptr = (uint64_t)(uintptr_t)p;
+                        ghostmac_apply_x86_64_result(r, 0 /* KERN_SUCCESS */, 0, false);
+                    }
+                } else {
+                    size_t alloc_sz = mask ? (sz + (size_t)mask + 1) : sz;
+                    void* p = mmap(NULL, alloc_sz, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+                    if (p == MAP_FAILED) {
+                        ghostmac_apply_x86_64_result(r, 3 /* KERN_NO_SPACE */, 0, false);
+                    } else {
+                        uint64_t aligned = mask ? (((uint64_t)(uintptr_t)p + mask) & ~mask) : (uint64_t)(uintptr_t)p;
+                        if (addr_ptr) *addr_ptr = aligned;
+                        ghostmac_apply_x86_64_result(r, 0 /* KERN_SUCCESS */, 0, false);
+                    }
                 }
                 return;
             }
@@ -315,23 +595,93 @@ static void dispatch_darwin_x86_64(GhostMacX86_64Regs* r) {
             case 31: { // mach_msg_trap(msg, option, send_size, rcv_size, ...)
                 uint8_t* msg = (uint8_t*)(uintptr_t)sc.args[0];
                 if (msg) {
+                    uint32_t msgh_bits = *(uint32_t*)(msg + 0);
+                    uint32_t msgh_size = *(uint32_t*)(msg + 4);
+                    uint32_t msgh_remote = *(uint32_t*)(msg + 8);
+                    uint32_t msgh_local = *(uint32_t*)(msg + 12);
                     uint32_t msgh_id = *(uint32_t*)(msg + 20);
-                    if (msgh_id == 200) { // host_info (HOST_BASIC_INFO)
+                    if (g_trace) {
+                        char tb[192];
+                        int tn = snprintf(tb, sizeof(tb), "  mach_msg(id=%u bits=0x%x sz=%u opt=0x%llx rcv=%llu)\n",
+                                          msgh_id, msgh_bits, msgh_size,
+                                          (unsigned long long)sc.args[1], (unsigned long long)sc.args[3]);
+                        if (tn > 0) (void)write(2, tb, (size_t)tn);
+                    }
+                    // Swap remote/local ports and clear MACH_MSGH_BITS_COMPLEX
+                    *(uint32_t*)(msg + 0)  = 0x12u; // MACH_MSG_TYPE_MOVE_SEND_ONCE
+                    *(uint32_t*)(msg + 8)  = 0;
+                    *(uint32_t*)(msg + 12) = msgh_local ? msgh_local : msgh_remote;
+                    memset(msg + 24, 0, 8);         // NDR_record = {0,0,0,0,0,0,0,0}
+                    if (msgh_id == 200) { // host_info(host, flavor, info, &cnt)
+                        uint32_t flavor = *(uint32_t*)(msg + 32);
+                        uint32_t req_cnt = *(uint32_t*)(msg + 36);
+                        if (req_cnt == 0 || req_cnt > 12) req_cnt = 12;
+                        uint32_t out_cnt = (flavor == 5) ? (req_cnt < 8 ? req_cnt : 8) : (req_cnt < 12 ? req_cnt : 12);
+                        *(uint32_t*)(msg + 4)  = 40 + out_cnt * 4;
                         *(uint32_t*)(msg + 20) = 300;   // reply msgh_id
                         *(uint32_t*)(msg + 32) = 0;     // RetCode = KERN_SUCCESS
-                        *(uint32_t*)(msg + 36) = 12;    // host_info_outCnt (12 int32s)
+                        *(uint32_t*)(msg + 36) = out_cnt;
                         uint32_t* info = (uint32_t*)(msg + 40);
-                        memset(info, 0, 48);
-                        info[0] = 6;                    // max_cpus
-                        info[1] = 6;                    // avail_cpus
-                        info[2] = 0x80000000u;          // memory_size (2 GiB clamped u32)
-                        info[3] = MACHO_CPU_TYPE_X86_64;// cpu_type = CPU_TYPE_X86_64
-                        info[4] = 8;                    // cpu_subtype = CPU_SUBTYPE_X86_64_H
-                        info[5] = 6;                    // cpu_threadtype / physical_cpu
-                        info[6] = 6;                    // physical_cpu_max
-                        info[7] = 6;                    // logical_cpu
-                        info[8] = 6;                    // logical_cpu_max
+                        memset(info, 0, out_cnt * 4);
+                        if (flavor == 5) { // HOST_PRIORITY_INFO
+                            if (out_cnt > 0) info[0] = 80; // kernel_priority
+                            if (out_cnt > 1) info[1] = 80; // system_priority
+                            if (out_cnt > 2) info[2] = 64; // server_priority
+                            if (out_cnt > 3) info[3] = 31; // user_priority
+                            if (out_cnt > 7) info[7] = 95; // maximum_priority
+                        } else { // HOST_BASIC_INFO (flavor == 1)
+                            if (out_cnt > 0) info[0] = 6;                    // max_cpus
+                            if (out_cnt > 1) info[1] = 6;                    // avail_cpus
+                            if (out_cnt > 2) info[2] = 0x80000000u;          // memory_size (2 GiB clamped u32)
+                            if (out_cnt > 3) info[3] = MACHO_CPU_TYPE_X86_64;// cpu_type = CPU_TYPE_X86_64
+                            if (out_cnt > 4) info[4] = 8;                    // cpu_subtype = CPU_SUBTYPE_X86_64_H
+                            if (out_cnt > 5) info[5] = 6;                    // physical_cpu
+                            if (out_cnt > 6) info[6] = 6;                    // physical_cpu_max
+                            if (out_cnt > 7) info[7] = 6;                    // logical_cpu
+                            if (out_cnt > 8) info[8] = 6;                    // logical_cpu_max
+                        }
+                    } else if (msgh_id == 206 || msgh_id == 3409 || msgh_id == 3418) {
+                        // host_get_clock_service (206), task_get_special_port (3409), semaphore_create (3418)
+                        static uint32_t next_port = 0x503u;
+                        *(uint32_t*)(msg + 0)  = 0x80000012u; // MACH_MSGH_BITS_COMPLEX | MOVE_SEND_ONCE
+                        *(uint32_t*)(msg + 4)  = 40;          // 24 (hdr) + 4 (body) + 12 (port desc)
+                        *(uint32_t*)(msg + 20) = msgh_id + 100;
+                        *(uint32_t*)(msg + 24) = 1;           // msgh_descriptor_count = 1
+                        *(uint32_t*)(msg + 28) = next_port;
+                        next_port += 0x100u;
+                        *(uint32_t*)(msg + 32) = 0;           // pad1
+                        *(uint16_t*)(msg + 36) = 0;           // pad2
+                        msg[38] = 17;                         // MACH_MSG_TYPE_PORT_SEND
+                        msg[39] = 0;                          // MACH_MSG_PORT_DESCRIPTOR
+                    } else if (msgh_id == 3405) { // task_info(task, flavor, info, &cnt)
+                        uint32_t flavor = *(uint32_t*)(msg + 32);
+                        uint32_t req_cnt = *(uint32_t*)(msg + 36);
+                        if (req_cnt > 80) req_cnt = 80;
+                        if (flavor == 15 /* TASK_AUDIT_TOKEN */) {
+                            uint32_t out_cnt = req_cnt < 8 ? req_cnt : 8;
+                            *(uint32_t*)(msg + 4)  = 40 + out_cnt * 4;
+                            *(uint32_t*)(msg + 20) = 3505;
+                            *(uint32_t*)(msg + 32) = 0;
+                            *(uint32_t*)(msg + 36) = out_cnt;
+                            uint32_t* tok = (uint32_t*)(msg + 40);
+                            memset(tok, 0, out_cnt * 4);
+                            if (out_cnt > 0) tok[0] = (uint32_t)getuid();
+                            if (out_cnt > 1) tok[1] = (uint32_t)geteuid();
+                            if (out_cnt > 2) tok[2] = (uint32_t)getegid();
+                            if (out_cnt > 3) tok[3] = (uint32_t)getuid();
+                            if (out_cnt > 4) tok[4] = (uint32_t)getgid();
+                            if (out_cnt > 5) tok[5] = (uint32_t)getpid();
+                            if (out_cnt > 6) tok[6] = 1;
+                            if (out_cnt > 7) tok[7] = 1;
+                        } else {
+                            *(uint32_t*)(msg + 4)  = 40 + req_cnt * 4;
+                            *(uint32_t*)(msg + 20) = 3505;
+                            *(uint32_t*)(msg + 32) = 0; // RetCode = KERN_SUCCESS
+                            *(uint32_t*)(msg + 36) = req_cnt;
+                            memset(msg + 40, 0, req_cnt * 4);
+                        }
                     } else {
+                        *(uint32_t*)(msg + 4)  = 36;    // minimal mig_reply_error_t size
                         *(uint32_t*)(msg + 20) = msgh_id + 100;
                         *(uint32_t*)(msg + 32) = 0;
                     }
@@ -339,8 +689,23 @@ static void dispatch_darwin_x86_64(GhostMacX86_64Regs* r) {
                 ghostmac_apply_x86_64_result(r, 0, 0, false);
                 return;
             }
+            case 89: { // mach_timebase_info_trap(mach_timebase_info_t info)
+                uint32_t* info = (uint32_t*)(uintptr_t)sc.args[0];
+                if (info) { info[0] = 1; info[1] = 1; } // numer=1, denom=1 (1 ns/tick)
+                ghostmac_apply_x86_64_result(r, 0 /* KERN_SUCCESS */, 0, false);
+                return;
+            }
             default: ghostmac_apply_x86_64_result(r, 0, 0, false); return;
         }
+    } else if (sc.syscall_class == DARWIN_SYSCALL_CLASS_MDEP) {
+        if (g_trace) log_num("[ikernel-x86_64] MDEP #", sc.number);
+        if (sc.number == 3) { // thread_fast_set_cthread_self64(void* tsd_base)
+            (void)syscall(SYS_arch_prctl, ARCH_SET_GS, (unsigned long)sc.args[0]);
+            ghostmac_apply_x86_64_result(r, 0, 0, false);
+            return;
+        }
+        ghostmac_apply_x86_64_result(r, 0, 0, false);
+        return;
     }
     ghostmac_apply_x86_64_result(r, 78, 0, true);
 }
@@ -348,13 +713,33 @@ static void dispatch_darwin_x86_64(GhostMacX86_64Regs* r) {
 static void sigsegv_handler(int sig, siginfo_t* si, void* uctx_void) {
     (void)sig;
     ucontext_t* uc = (ucontext_t*)uctx_void;
-    char buf[160];
+    uint64_t rip = (uint64_t)uc->uc_mcontext.gregs[REG_RIP];
+    uint64_t base = 0;
+    for (size_t i = 0; i < g_exec_count; ++i) {
+        if (rip >= g_exec_ranges[i].start && rip < g_exec_ranges[i].end) { base = g_exec_ranges[i].start; break; }
+    }
+    char buf[256];
     int n = snprintf(buf, sizeof(buf),
-                     "[ikernel-x86_64] SIGSEGV at RIP=0x%llx fault_addr=0x%llx RSP=0x%llx\n",
-                     (unsigned long long)uc->uc_mcontext.gregs[REG_RIP],
+                     "[ikernel-x86_64] SIGSEGV at RIP=0x%llx (base=0x%llx +0x%llx) fault_addr=0x%llx RSP=0x%llx\n",
+                     (unsigned long long)rip, (unsigned long long)base, (unsigned long long)(rip - base),
                      (unsigned long long)(uintptr_t)si->si_addr,
                      (unsigned long long)uc->uc_mcontext.gregs[REG_RSP]);
     if (n > 0) (void)write(2, buf, (size_t)n);
+    {
+        const uint64_t* stk = (const uint64_t*)(uintptr_t)uc->uc_mcontext.gregs[REG_RSP];
+        for (int j = 0; j < 40; ++j) {
+            for (size_t i = 0; i < g_exec_count; ++i) {
+                if (stk[j] >= g_exec_ranges[i].start && stk[j] < g_exec_ranges[i].end) {
+                    n = snprintf(buf, sizeof(buf), "  stk[%d]=0x%llx (range_start=0x%llx +0x%llx)\n",
+                                 j, (unsigned long long)stk[j],
+                                 (unsigned long long)g_exec_ranges[i].start,
+                                 (unsigned long long)(stk[j] - g_exec_ranges[i].start));
+                    if (n > 0) (void)write(2, buf, (size_t)n);
+                    break;
+                }
+            }
+        }
+    }
     syscall(SYS_exit_group, 139);
     _exit(139);
 }
@@ -452,15 +837,7 @@ static int load_macho_image(const char* path, uint64_t slide, LoadedMachO* out) 
                     memcpy(m, data + slice_off + seg.fileoff, (size_t)seg.filesize);
                 }
                 if (strncmp(seg.segname, "__TEXT", 6) == 0) {
-                    uint8_t* p = (uint8_t*)m;
-                    add_exec_range(addr, addr + seg.filesize);
-                    for (uint64_t k = 0; k + 1 < seg.filesize; ++k) {
-                        if (p[k] == 0x0F && p[k + 1] == 0x05) {
-                            p[k] = 0x0F;
-                            p[k + 1] = 0x0B;
-                            ++out->patched_sites;
-                        }
-                    }
+                    out->patched_sites += patch_macho_text_syscalls((uint8_t*)m, (size_t)seg.filesize);
                     mprotect(m, (size_t)seg.vmsize, PROT_READ | PROT_EXEC);
                 }
             }
@@ -582,12 +959,16 @@ int main(int argc, char** argv) {
 
     size_t stack_sz = 2 * 1024 * 1024;
     void* stack = mmap(NULL, stack_sz, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    g_stack_top = (uint64_t)(uintptr_t)stack + stack_sz;
     uint64_t* sp = (uint64_t*)(((uint64_t)(uintptr_t)stack + stack_sz - 256) & ~0xFULL);
 
     int guest_argc = argc - argi;
     if (using_dyld) {
         // Darwin x86_64 dyld initial stack: [mh_addr, argc, argv..., NULL, envp..., NULL, apple..., NULL]
         static char exec_path_kv[544];
+        static char ptr_munge_kv[] = "ptr_munge=0x1122334455667788";
+        static char stack_guard_kv[] = "stack_guard=0x0123456789abcdef";
+        static char malloc_entropy_kv[] = "malloc_entropy=0x1122334455667788,0x99aabbccddeeff00";
         snprintf(exec_path_kv, sizeof(exec_path_kv), "executable_path=%s", argv[argi]);
         int k = 0;
         sp[k++] = main_img.mh_addr;
@@ -596,6 +977,9 @@ int main(int argc, char** argv) {
         sp[k++] = 0; // end argv
         sp[k++] = 0; // end envp
         sp[k++] = (uint64_t)(uintptr_t)exec_path_kv;
+        sp[k++] = (uint64_t)(uintptr_t)ptr_munge_kv;
+        sp[k++] = (uint64_t)(uintptr_t)stack_guard_kv;
+        sp[k++] = (uint64_t)(uintptr_t)malloc_entropy_kv;
         sp[k++] = 0; // end apple
     }
 
