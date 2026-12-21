@@ -121,11 +121,13 @@ Because GhostMac decouples guest macOS userland from Apple's XNU kernel, hardwar
 
 - [x] **Phase 1 — Native Local Zero-Copy Metal Window (`ghostmac-window`)**: Run GhostMac directly in a native macOS window without an Android tablet (`< 1 ms` latency, zero VideoToolbox encode, full keyboard/mouse/scroll HID + hardware cursor plane).
 - [x] **Phase 2 — Declarative Device-Tree Profiles**: Switch guest identity (`Mac17,11` touch MBP, notchless MacBook Air, 16-inch XDR MBP, 4K iMac, custom DPI/aspect ratio, Dynamic Island) via `profiles/*.toml` and `--profile`.
-- [ ] **Phase 3 — Multi-Version ARM64 macOS Matrix**: Expand Darwin/IOKit/Metal SPI compatibility to boot older ARM64 macOS releases (macOS 14/15/26+) on the newest Apple Silicon Macs for legacy app testing and preservation.
+- [ ] **Phase 3 — Multi-Version ARM64 macOS Matrix**: Expand Darwin/IOKit/Metal SPI compatibility to boot older ARM64 macOS releases (macOS 11–26+) on the newest Apple Silicon Macs for legacy app testing and preservation.
+- [ ] **Phase 4 — Pre-Big Sur x86_64 macOS (Route 2: `ikernel-linux-x86_64` + Rosetta 2 / FEX-Emu)**: Run x86_64-only macOS (10.15 Catalina / 10.14 Mojave) at near-native speed with Metal offload. Foundation spec & x86_64 Mach-O/ABI prototype landed in [docs/X86_64_ROSETTA_DESIGN.md](docs/X86_64_ROSETTA_DESIGN.md) and `ikernel-bridge/x86_64-proto/`.
 
 ## Documentation
 - [Installation & Deployment Guide](docs/INSTALL.md)
 - [Architecture & Memory Map](docs/ARCHITECTURE.md)
+- [Phase 4: Pre-Big Sur x86_64 Rosetta/FEX Design](docs/X86_64_ROSETTA_DESIGN.md)
 - [Acceptance Checklist & Benchmarks](docs/ACCEPTANCE.md)
 - [Troubleshooting Guide](docs/TROUBLESHOOTING.md)
 

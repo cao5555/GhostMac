@@ -195,6 +195,20 @@ struct MacOSReleaseOption: Identifiable, Hashable {
             build: "20G1427",
             globalURL: "https://updates.cdn-apple.com/2023FallFCS/fullrestores/042-45246/7C4F8D1B-49A1-4430-B5C1-98F5D4E8E02C/UniversalMac_11.7.10_20G1427_Restore.ipsw",
             cnMirrorURL: "https://updates-http.cdn-apple.com/2023FallFCS/fullrestores/042-45246/7C4F8D1B-49A1-4430-B5C1-98F5D4E8E02C/UniversalMac_11.7.10_20G1427_Restore.ipsw"
+        ),
+        MacOSReleaseOption(
+            id: "macos-10.15-catalina-x86",
+            title: "macOS 10.15.7 (Catalina — x86_64 Experimental)",
+            build: "19H2026",
+            globalURL: "https://swcdn.apple.com/content/downloads/56/14/001-68446-A_6243289226/5555/InstallESDDmg.pkg",
+            cnMirrorURL: "https://swcdn.apple.com/content/downloads/56/14/001-68446-A_6243289226/5555/InstallESDDmg.pkg"
+        ),
+        MacOSReleaseOption(
+            id: "macos-10.14-mojave-x86",
+            title: "macOS 10.14.6 (Mojave — x86_64 Experimental)",
+            build: "18G9323",
+            globalURL: "https://swcdn.apple.com/content/downloads/17/32/061-26589-A_8642123456/InstallESDDmg.pkg",
+            cnMirrorURL: "https://swcdn.apple.com/content/downloads/17/32/061-26589-A_8642123456/InstallESDDmg.pkg"
         )
     ]
 }

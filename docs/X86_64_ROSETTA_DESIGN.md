@@ -1,0 +1,52 @@
+# GhostMac Phase 4 (Route 2): Running Pre-Big Sur x86_64 macOS on Apple Silicon
+
+## 1. The Core Insight: `ikernel-linux-x86_64` Under Rosetta 2 / FEX-Emu
+
+macOS versions older than macOS 11 Big Sur (**macOS 10.15 Catalina**, **10.14 Mojave**, **10.13 High Sierra**) ship exclusively as **x86_64** binaries with no ARM64 slices. Rather than emulating an entire x86_64 PC + XNU kernel in slow QEMU TCG, GhostMac's **Route 2** extends our user-space Darwin architecture:
+
+```
+x86_64 macOS Userland (10.13–10.15: launchd, WindowServer, AppKit, x86_64 Mach-O)
+   │  x86_64 instructions (translated at ~70–85% native speed)
+   ▼
+Apple Linux Rosetta 2 (VZLinuxRosettaDirectoryShare)  OR  FEX-Emu (in Linux ARM64 VM)
+   │  executes ikernel-linux-x86_64 (standard x86_64 Linux ELF)
+   ▼
+ikernel-linux-x86_64 (Darwin x86_64 Syscall / Mach / IOKit User-Space Kernel)
+   │  Zero-copy NVDIMM gpulink RPC Ring (/dev/mactouch_surface)
+   ▼
+Native ARM64 macOS gpu-host (KosmicKrisp -> Apple Silicon Metal) + GhostMac.app
+```
+
+### Why This Works Without Writing a Custom JIT
+1. **Zero Custom CPU Emulator**: By compiling `ikernel` itself as an **x86_64 Linux ELF** (`ikernel-linux-x86_64`), Apple's official Linux Rosetta 2 (or FEX-Emu) translates both `ikernel` and every guest x86_64 Mach-O code page it `mmap`s into the same address space.
+2. **Zero TLS Collision (`%fs` vs `%gs`)**: Linux x86_64 uses `%fs` for `glibc`/host TLS, while macOS x86_64 uses `%gs` (`%gs:0x00` for pthread TSD). `ikernel-linux-x86_64` sets `%gs` via `arch_prctl(ARCH_SET_GS, ...)` without ever touching Linux `%fs`.
+3. **95% Kernel Code Reuse**: `bsd_*.cpp`, `mach_*.cpp`, `iokit.cpp`, `gpu.cpp`, and `hostlink.cpp` are architecture-neutral C++ and reuse the exact same zero-copy NVDIMM bridge to native ARM64 Apple Silicon Metal.
+
+---
+
+## 2. Darwin x86_64 vs ARM64 ABI Mapping
+
+| Mechanism | ARM64 Darwin (`ikernel` today) | x86_64 Darwin (`ikernel-linux-x86_64`) |
+|---|---|---|
+| Syscall instruction | `svc #0x80` (`0xD4001001`) | `syscall` (`0x0F 0x05`) |
+| Syscall number register | `x16` (signed: `>0` BSD, `<0` Mach) | `rax` (`0x2000000 \| n` BSD, `0x1000000 \| n` Mach, `0x3000000 \| n` MD) |
+| Argument registers | `x0..x5` | `rdi, rsi, rdx, r10, r8, r9` |
+| Return values | `x0, x1` | `rax, rdx` |
+| Error flag | `NZCV.C` (bit 29) | `RFLAGS.CF` (bit 0) |
+| Thread-Local Storage | `TPIDRRO_EL0` | `%gs` base (`ARCH_SET_GS`) |
+| Mach-O CPU type | `CPU_TYPE_ARM64` (`0x0100000C`) | `CPU_TYPE_X86_64` (`0x01000007`) |
+
+---
+
+## 3. Staged Delivery Plan (Phase 4)
+
+- **M4.0 (Completed — Foundation)**:
+  - Architecture spec (`docs/X86_64_ROSETTA_DESIGN.md`).
+  - Concrete x86_64 Darwin ABI header (`ikernel-bridge/x86_64-proto/x86_64_abi.h`) and x86_64 Mach-O + `0x0F 0x05` syscall site scanner (`x86_64_macho_probe.c`).
+  - Experimental macOS 10.15 Catalina & 10.14 Mojave catalog entries in `GhostMac.app`.
+- **M4.1 — Hello World x86_64 Mach-O**:
+  - Cross-compile `ikernel-linux-x86_64` with `entry_x86_64.S` + `SIGSYS` seccomp trap handler and run a real x86_64 macOS `/bin/echo` under FEX-Emu / Linux Rosetta.
+- **M4.2 — `dyld_shared_cache_x86_64` & `launchd`**:
+  - Load Catalina/Mojave `dyld_shared_cache_x86_64`, `%gs` pthread TSD, and boot CLI userland.
+- **M4.3 — OpenGL → Metal Bridge & `WindowServer`**:
+  - Wire legacy macOS OpenGL (`CGL` / `OpenGL.framework`) through Zink/ANGLE → `reims-vgpu` → Apple Silicon Metal so pre-Big Sur `WindowServer` and 10.14/10.15 GUI apps run hardware-accelerated.
