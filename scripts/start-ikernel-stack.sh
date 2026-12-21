@@ -8,10 +8,12 @@ ADB="${ADB:-$HOME/Library/Android/sdk/platform-tools/adb}"
 TABLET_IP="${TABLET_IP:-127.0.0.1}"
 MAC_IP="${MAC_IP:-127.0.0.1}"
 PROFILE="${PROFILE:-mbp14-touch}"
+NO_TABLET=0
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --profile) PROFILE="$2"; shift 2 ;;
+    --no-tablet) NO_TABLET=1; shift ;;
     --list-profiles) python3 "$ROOT_DIR/scripts/load-profile.py" --list; exit 0 ;;
     *) shift ;;
   esac
@@ -115,24 +117,26 @@ fi
 echo "[start-ikernel-stack] macOS 27.3 Mac17,11 launchd booting inside Debian VM..."
 
 # 4. Set up USB-C adb reverse zero-drop TCP_NODELAY tunnel & launch MacTouchKiosk
-if [[ -x "$ADB" ]] && "$ADB" devices | grep -q "device$"; then
-  "$ADB" reverse tcp:19000 tcp:19000 >/dev/null 2>&1 || true
-  "$ADB" shell am start -n dev.mactouch.kiosk/.MainActivity \
-    --es mac_host "$MAC_IP" --ei video_port 19000 --ei touch_port 19001 >/dev/null 2>&1 || true
-  echo "[start-ikernel-stack] MacTouchKiosk launched over USB-C adb reverse (mac_host=$MAC_IP)"
-fi
+if [[ "$NO_TABLET" -eq 0 ]]; then
+  if [[ -x "$ADB" ]] && "$ADB" devices | grep -q "device$"; then
+    "$ADB" reverse tcp:19000 tcp:19000 >/dev/null 2>&1 || true
+    "$ADB" shell am start -n dev.mactouch.kiosk/.MainActivity \
+      --es mac_host "$MAC_IP" --ei video_port 19000 --ei touch_port 19001 >/dev/null 2>&1 || true
+    echo "[start-ikernel-stack] MacTouchKiosk launched over USB-C adb reverse (mac_host=$MAC_IP)"
+  fi
 
-# 5. Start mac-touch-feeder (VideoToolbox HEVC -> UDP :19000, Touch UDP :19001 -> WindowServer)
-if ! pgrep -f "mac-touch-feeder" >/dev/null 2>&1; then
-  nohup "$ROOT_DIR/feeder/.build/release/mac-touch-feeder" \
-    --config "$ROOT_DIR/config/local.toml" \
-    --panel-host 127.0.0.1 \
-    --panel-port 27042 \
-    --tablet-host "$TABLET_IP" \
-    --shm-scanout "$ROOT_DIR/tmp/mactouch-gpu-surface-ram.bin" \
-    </dev/null >"$ROOT_DIR/logs/m2-feeder-live.log" 2>&1 &
-  echo $! > "$ROOT_DIR/tmp/feeder.pid"
-  echo "[start-ikernel-stack] mac-touch-feeder started (PID $(cat "$ROOT_DIR/tmp/feeder.pid"), tablet=$TABLET_IP)"
+  # 5. Start mac-touch-feeder (VideoToolbox HEVC -> UDP :19000, Touch UDP :19001 -> WindowServer)
+  if ! pgrep -f "mac-touch-feeder" >/dev/null 2>&1; then
+    nohup "$ROOT_DIR/feeder/.build/release/mac-touch-feeder" \
+      --config "$ROOT_DIR/config/local.toml" \
+      --panel-host 127.0.0.1 \
+      --panel-port 27042 \
+      --tablet-host "$TABLET_IP" \
+      --shm-scanout "$ROOT_DIR/tmp/mactouch-gpu-surface-ram.bin" \
+      </dev/null >"$ROOT_DIR/logs/m2-feeder-live.log" 2>&1 &
+    echo $! > "$ROOT_DIR/tmp/feeder.pid"
+    echo "[start-ikernel-stack] mac-touch-feeder started (PID $(cat "$ROOT_DIR/tmp/feeder.pid"), tablet=$TABLET_IP)"
+  fi
 fi
 
 # 6. Host-side poweroff watcher: when Debian VM powers off (macOS Shut Down), stop feeder & gpu-host too
