@@ -43,6 +43,30 @@ index ff0397d..3bf4663 100644
      // SAFETY: a fresh anonymous mapping, at an address the kernel picks.
      let base = unsafe {
          libc::mmap(
+diff --git a/guest/bundle/src/RgfxCommandObjects.mm b/guest/bundle/src/RgfxCommandObjects.mm
+index 7e8a162..5b2bcdf 100644
+--- a/guest/bundle/src/RgfxCommandObjects.mm
++++ b/guest/bundle/src/RgfxCommandObjects.mm
+@@ -2261,7 +2261,8 @@ - (void)rgfxEndAtSecondEncoder:(const char *)maker
+ 	RgfxRenderPassVisibility visibility;
+ 	const bool visible = fillVisibility(_encoder, renderPassDescriptor, &visibility);
+ 	RgfxRenderPassRateMap rateMap;
+-	const bool mapped = fillRateMap(_encoder, renderPassDescriptor, &rateMap);
++	const bool mapped = [renderPassDescriptor respondsToSelector:@selector(rasterizationRateMap)] &&
++	                    fillRateMap(_encoder, renderPassDescriptor, &rateMap);
+ 	_encoder->beginRenderPass(desc, colors.empty() ? nullptr : colors.data(), count,
+ 	                          programmed ? &positions : nullptr, visible ? &visibility : nullptr,
+ 	                          mapped ? &rateMap : nullptr);
+@@ -2275,7 +2276,8 @@ - (void)rgfxEndAtSecondEncoder:(const char *)maker
+ 	if (dsStores != nil)
+ 		enc.rgfxSeparateDepthStencil = dsStores;
+ 	[enc rgfxNoteLateResolves:asked];
+-	[enc rgfxSetTileWidth:renderPassDescriptor.tileWidth height:renderPassDescriptor.tileHeight];
++	if ([renderPassDescriptor respondsToSelector:@selector(tileWidth)])
++		[enc rgfxSetTileWidth:renderPassDescriptor.tileWidth height:renderPassDescriptor.tileHeight];
+ 	[enc rgfxSetBarrierSlot:[_queue rgfxTakeBarrierSlot] begin:YES];
+ 	return enc;
+ }
 diff --git a/guest/bundle/src/RgfxMetalDevice.mm b/guest/bundle/src/RgfxMetalDevice.mm
 index 385b6e2..93a461b 100644
 --- a/guest/bundle/src/RgfxMetalDevice.mm
