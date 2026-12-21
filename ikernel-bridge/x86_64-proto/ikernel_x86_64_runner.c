@@ -270,6 +270,15 @@ static void dispatch_darwin_x86_64(GhostMacX86_64Regs* r) {
             case 372: // thread_selfid
                 ghostmac_apply_x86_64_result(r, (uint64_t)syscall(SYS_gettid), 0, false);
                 return;
+            case 381: // __mac_syscall (sandbox check -> allow)
+                ghostmac_apply_x86_64_result(r, 0, 0, false);
+                return;
+            case 427: // fsgetpath -> ENOENT (fallback to executable_path)
+                ghostmac_apply_x86_64_result(r, 2 /* ENOENT */, 0, true);
+                return;
+            case 483: // csr_check -> 0 (SIP disabled / allowed)
+                ghostmac_apply_x86_64_result(r, 0, 0, false);
+                return;
             case 500: { // getentropy(buf, size)
                 ssize_t n = syscall(SYS_getrandom, (void*)(uintptr_t)sc.args[0], (size_t)sc.args[1], 0);
                 ghostmac_apply_x86_64_result(r, n < 0 ? (uint64_t)errno : 0, 0, n < 0);
@@ -303,6 +312,33 @@ static void dispatch_darwin_x86_64(GhostMacX86_64Regs* r) {
             case 27: ghostmac_apply_x86_64_result(r, 0x203, 0, false); return; // thread_self_trap
             case 28: ghostmac_apply_x86_64_result(r, 0x303, 0, false); return; // task_self_trap
             case 29: ghostmac_apply_x86_64_result(r, 0x403, 0, false); return; // host_self_trap
+            case 31: { // mach_msg_trap(msg, option, send_size, rcv_size, ...)
+                uint8_t* msg = (uint8_t*)(uintptr_t)sc.args[0];
+                if (msg) {
+                    uint32_t msgh_id = *(uint32_t*)(msg + 20);
+                    if (msgh_id == 200) { // host_info (HOST_BASIC_INFO)
+                        *(uint32_t*)(msg + 20) = 300;   // reply msgh_id
+                        *(uint32_t*)(msg + 32) = 0;     // RetCode = KERN_SUCCESS
+                        *(uint32_t*)(msg + 36) = 12;    // host_info_outCnt (12 int32s)
+                        uint32_t* info = (uint32_t*)(msg + 40);
+                        memset(info, 0, 48);
+                        info[0] = 6;                    // max_cpus
+                        info[1] = 6;                    // avail_cpus
+                        info[2] = 0x80000000u;          // memory_size (2 GiB clamped u32)
+                        info[3] = MACHO_CPU_TYPE_X86_64;// cpu_type = CPU_TYPE_X86_64
+                        info[4] = 8;                    // cpu_subtype = CPU_SUBTYPE_X86_64_H
+                        info[5] = 6;                    // cpu_threadtype / physical_cpu
+                        info[6] = 6;                    // physical_cpu_max
+                        info[7] = 6;                    // logical_cpu
+                        info[8] = 6;                    // logical_cpu_max
+                    } else {
+                        *(uint32_t*)(msg + 20) = msgh_id + 100;
+                        *(uint32_t*)(msg + 32) = 0;
+                    }
+                }
+                ghostmac_apply_x86_64_result(r, 0, 0, false);
+                return;
+            }
             default: ghostmac_apply_x86_64_result(r, 0, 0, false); return;
         }
     }
