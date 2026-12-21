@@ -46,25 +46,32 @@ struct VMSettingsSheet: View {
                 }
 
                 Section("Device-Tree Identity") {
-                    Picker("Apply Preset", selection: Binding(
-                        get: { IdentityPreset.all.first(where: { $0.model == editor.vm.model })?.id ?? "" },
-                        set: { id in
-                            if let p = IdentityPreset.all.first(where: { $0.id == id }) {
-                                editor.vm.model = p.model
-                                editor.vm.cpuBrand = p.cpuBrand
-                                editor.vm.board = p.board
-                                editor.vm.targetType = p.targetType
-                                editor.vm.hostname = p.hostname
-                                editor.vm.panelWidth = p.width
-                                editor.vm.panelHeight = p.height
-                                editor.vm.panelPPI = p.ppi
-                                editor.vm.dynamicIsland = p.dynamicIsland
+                    let isX86VM = editor.vm.macOSVersion.contains("10.15") || editor.vm.macOSVersion.contains("10.14") || editor.vm.macOSVersion.contains("x86_64")
+                    LabeledContent("Apply Preset") {
+                        Menu {
+                            ForEach(IdentityPreset.all) { p in
+                                let disabled = (isX86VM && !p.isIntel) || (!isX86VM && p.isIntel)
+                                Button {
+                                    editor.vm.model = p.model
+                                    editor.vm.cpuBrand = p.cpuBrand
+                                    editor.vm.board = p.board
+                                    editor.vm.targetType = p.targetType
+                                    editor.vm.hostname = p.hostname
+                                    editor.vm.panelWidth = p.width
+                                    editor.vm.panelHeight = p.height
+                                    editor.vm.panelPPI = p.ppi
+                                    editor.vm.dynamicIsland = p.dynamicIsland
+                                } label: {
+                                    if p.model == editor.vm.model {
+                                        Label(p.displayName, systemImage: "checkmark")
+                                    } else {
+                                        Text(p.displayName)
+                                    }
+                                }
+                                .disabled(disabled)
                             }
-                        }
-                    )) {
-                        Text("Custom").tag("")
-                        ForEach(IdentityPreset.all) { p in
-                            Text(p.displayName).tag(p.id)
+                        } label: {
+                            Text(IdentityPreset.all.first(where: { $0.model == editor.vm.model })?.displayName ?? "Custom (\(editor.vm.model))")
                         }
                     }
 

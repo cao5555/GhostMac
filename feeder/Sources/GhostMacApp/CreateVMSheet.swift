@@ -32,10 +32,12 @@ final class CreateVMFormState: ObservableObject {
     @Published var imageMode: ImageSourceMode = .local
     @Published var diskStorageFolder: String = ""
     @Published var localImagePath: String = ""
+    @Published var detectedImageNote: String = ""
     @Published var customDownloadURL: String = ""
     @Published var downloadThreads: Int = 8
 
     func applyPreset(_ p: IdentityPreset) {
+        selectedPreset = p
         model = p.model
         cpuBrand = p.cpuBrand
         board = p.board
@@ -46,6 +48,80 @@ final class CreateVMFormState: ObservableObject {
         panelPPI = p.ppi
         dynamicIsland = p.dynamicIsland
         name = p.displayName
+        // Keep macOS release compatible with selected architecture
+        if p.isIntel && !selectedRelease.isX86Only {
+            if let cat = MacOSReleaseOption.catalog.first(where: { $0.id == "macos-10.15-catalina-x86" }) {
+                selectedRelease = cat
+            }
+            if memoryGB > 6 { memoryGB = 4 }
+        } else if !p.isIntel && selectedRelease.isX86Only {
+            selectedRelease = MacOSReleaseOption.catalog[0]
+        }
+    }
+
+    func applyRelease(_ rel: MacOSReleaseOption) {
+        selectedRelease = rel
+        if rel.isX86Only && !selectedPreset.isIntel {
+            if let intel = IdentityPreset.all.first(where: { $0.isIntel }) {
+                applyPreset(intel)
+            }
+        } else if !rel.isX86Only && selectedPreset.isIntel {
+            if let arm = IdentityPreset.all.first(where: { !$0.isIntel }) {
+                applyPreset(arm)
+            }
+        }
+    }
+
+    func detectAndApplyImage(path: String) {
+        localImagePath = path
+        let url = URL(fileURLWithPath: path)
+        let lower = url.lastPathComponent.lowercased()
+        let ext = url.pathExtension.lowercased()
+        if lower.contains("catalina") || lower.contains("10.15") || (ext == "dmg" && lower.contains("basesystem")) {
+            if let rel = MacOSReleaseOption.catalog.first(where: { $0.id == "macos-10.15-catalina-x86" }) {
+                applyRelease(rel)
+                detectedImageNote = "Auto-detected: macOS 10.15.7 Catalina (Intel x86_64 Rosetta 2) — Apple Silicon identities disabled"
+            }
+        } else if lower.contains("mojave") || lower.contains("10.14") {
+            if let rel = MacOSReleaseOption.catalog.first(where: { $0.id == "macos-10.14-mojave-x86" }) {
+                applyRelease(rel)
+                detectedImageNote = "Auto-detected: macOS 10.14.6 Mojave (Intel x86_64 Rosetta 2) — Apple Silicon identities disabled"
+            }
+        } else if lower.contains("27.3") || lower.contains("goldengate") {
+            if let rel = MacOSReleaseOption.catalog.first(where: { $0.id.contains("27.3") }) {
+                applyRelease(rel)
+                detectedImageNote = "Auto-detected: macOS 27.3 Beta (Apple Silicon ARM64)"
+            }
+        } else if lower.contains("26.") || lower.contains("tahoe") {
+            if let rel = MacOSReleaseOption.catalog.first(where: { $0.id.contains("26.2") }) {
+                applyRelease(rel)
+                detectedImageNote = "Auto-detected: macOS 26.2 Tahoe (Apple Silicon ARM64)"
+            }
+        } else if lower.contains("15.") || lower.contains("sequoia") {
+            if let rel = MacOSReleaseOption.catalog.first(where: { $0.id.contains("15.3") }) {
+                applyRelease(rel)
+                detectedImageNote = "Auto-detected: macOS 15.3 Sequoia (Apple Silicon ARM64)"
+            }
+        } else if lower.contains("14.") || lower.contains("sonoma") {
+            if let rel = MacOSReleaseOption.catalog.first(where: { $0.id.contains("14.7") }) {
+                applyRelease(rel)
+                detectedImageNote = "Auto-detected: macOS 14.7 Sonoma (Apple Silicon ARM64)"
+            }
+        } else if lower.contains("12.") || lower.contains("monterey") {
+            if let rel = MacOSReleaseOption.catalog.first(where: { $0.id.contains("12.7") }) {
+                applyRelease(rel)
+                detectedImageNote = "Auto-detected: macOS 12.7.6 Monterey (Apple Silicon ARM64)"
+            }
+        } else if lower.contains("11.") || lower.contains("bigsur") || lower.contains("big_sur") {
+            if let rel = MacOSReleaseOption.catalog.first(where: { $0.id.contains("11.7") }) {
+                applyRelease(rel)
+                detectedImageNote = "Auto-detected: macOS 11.7.10 Big Sur (Apple Silicon ARM64)"
+            }
+        } else if ext == "img" || ext == "ipsw" {
+            detectedImageNote = "Detected local macOS image (\(url.lastPathComponent))"
+        } else {
+            detectedImageNote = ""
+        }
     }
 }
 
@@ -78,10 +154,29 @@ struct CreateVMSheet: View {
             Form {
                 Section("General & macOS Version") {
                     TextField("VM Name", text: $form.name)
-                    Picker("macOS Version", selection: $form.selectedRelease) {
-                        ForEach(MacOSReleaseOption.catalog) { rel in
-                            Text("\(rel.title) (\(rel.build))").tag(rel)
+                    LabeledContent("macOS Version") {
+                        Menu {
+                            ForEach(MacOSReleaseOption.catalog) { rel in
+                                let disabledForAppleSilicon = !form.selectedPreset.isIntel && rel.isX86Only
+                                Button {
+                                    form.applyRelease(rel)
+                                } label: {
+                                    if rel == form.selectedRelease {
+                                        Label("\(rel.title) (\(rel.build))", systemImage: "checkmark")
+                                    } else {
+                                        Text("\(rel.title) (\(rel.build))")
+                                    }
+                                }
+                                .disabled(disabledForAppleSilicon)
+                            }
+                        } label: {
+                            Text("\(form.selectedRelease.title) (\(form.selectedRelease.build))")
                         }
+                    }
+                    if !form.selectedPreset.isIntel {
+                        Text("Apple Silicon Mac selected — macOS 10.15 and earlier are greyed out. Select an Intel Mac identity or a 10.15 image to enable x86_64 macOS.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
                     }
                 }
 
@@ -113,13 +208,29 @@ struct CreateVMSheet: View {
                 }
 
                 Section("Device-Tree & Hardware Identity") {
-                    Picker("Identity Preset", selection: $form.selectedPreset) {
-                        ForEach(IdentityPreset.all) { preset in
-                            Text(preset.displayName).tag(preset)
+                    LabeledContent("Identity Preset") {
+                        Menu {
+                            ForEach(IdentityPreset.all) { preset in
+                                let disabledForX86 = form.selectedRelease.isX86Only && !preset.isIntel
+                                Button {
+                                    form.applyPreset(preset)
+                                } label: {
+                                    if preset == form.selectedPreset {
+                                        Label(preset.displayName, systemImage: "checkmark")
+                                    } else {
+                                        Text(preset.displayName)
+                                    }
+                                }
+                                .disabled(disabledForX86)
+                            }
+                        } label: {
+                            Text(form.selectedPreset.displayName)
                         }
                     }
-                    .onChange(of: form.selectedPreset) { _, p in
-                        form.applyPreset(p)
+                    if form.selectedRelease.isX86Only {
+                        Text("macOS 10.15 or earlier selected — Apple Silicon Mac identities are greyed out (Intel Mac required).")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
                     }
 
                     HStack {
@@ -162,8 +273,18 @@ struct CreateVMSheet: View {
 
                     if form.imageMode == .local {
                         HStack {
-                            TextField("Path to .img / .ipsw (optional: uses default rootfs if blank)", text: $form.localImagePath)
+                            TextField("Path to .dmg / .img / .ipsw (auto-detects macOS & architecture)", text: $form.localImagePath)
+                                .onSubmit {
+                                    if !form.localImagePath.isEmpty {
+                                        form.detectAndApplyImage(path: form.localImagePath)
+                                    }
+                                }
                             Button("Browse…") { pickLocalImage() }
+                        }
+                        if !form.detectedImageNote.isEmpty {
+                            Text(form.detectedImageNote)
+                                .font(.caption)
+                                .foregroundStyle(.blue)
                         }
                     } else {
                         VStack(alignment: .leading, spacing: 8) {
@@ -301,12 +422,16 @@ struct CreateVMSheet: View {
 
     private func pickLocalImage() {
         let panel = NSOpenPanel()
+        panel.title = "Select Local macOS Disk Image or IPSW"
         panel.canChooseFiles = true
-        panel.canChooseDirectories = false
+        panel.canChooseDirectories = true
         panel.allowsMultipleSelection = false
-        panel.allowedContentTypes = [.data, .diskImage]
+        let downloadsDir = URL(fileURLWithPath: "\(store.workspaceRoot)/downloads")
+        if FileManager.default.fileExists(atPath: downloadsDir.path) {
+            panel.directoryURL = downloadsDir
+        }
         if panel.runModal() == .OK, let url = panel.url {
-            form.localImagePath = url.path
+            form.detectAndApplyImage(path: url.path)
         }
     }
 }

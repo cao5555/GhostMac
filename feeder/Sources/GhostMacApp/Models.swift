@@ -66,6 +66,7 @@ struct IdentityPreset: Identifiable, Hashable {
     let height: Int
     let ppi: Int
     let dynamicIsland: DynamicIslandMode
+    let isIntel: Bool
 
     static let all: [IdentityPreset] = [
         IdentityPreset(
@@ -77,7 +78,8 @@ struct IdentityPreset: Identifiable, Hashable {
             targetType: "J614",
             hostname: "Mac",
             width: 2560, height: 1708, ppi: 400,
-            dynamicIsland: .native
+            dynamicIsland: .native,
+            isIntel: false
         ),
         IdentityPreset(
             id: "macstudio-m5-ultra",
@@ -88,7 +90,8 @@ struct IdentityPreset: Identifiable, Hashable {
             targetType: "J675d",
             hostname: "Mac-Studio",
             width: 3840, height: 2160, ppi: 218,
-            dynamicIsland: .off
+            dynamicIsland: .off,
+            isIntel: false
         ),
         IdentityPreset(
             id: "mbp14-m1-pro",
@@ -99,7 +102,8 @@ struct IdentityPreset: Identifiable, Hashable {
             targetType: "J314s",
             hostname: "MacBook-Pro",
             width: 3024, height: 1964, ppi: 254,
-            dynamicIsland: .off
+            dynamicIsland: .off,
+            isIntel: false
         ),
         IdentityPreset(
             id: "macstudio-m2-ultra",
@@ -110,7 +114,8 @@ struct IdentityPreset: Identifiable, Hashable {
             targetType: "J475d",
             hostname: "Mac-Studio",
             width: 3840, height: 2160, ppi: 218,
-            dynamicIsland: .off
+            dynamicIsland: .off,
+            isIntel: false
         ),
         IdentityPreset(
             id: "mba13-notchless",
@@ -121,7 +126,8 @@ struct IdentityPreset: Identifiable, Hashable {
             targetType: "J313",
             hostname: "MacBook-Air",
             width: 2560, height: 1600, ppi: 227,
-            dynamicIsland: .off
+            dynamicIsland: .off,
+            isIntel: false
         ),
         IdentityPreset(
             id: "mbp16-xdr",
@@ -132,7 +138,8 @@ struct IdentityPreset: Identifiable, Hashable {
             targetType: "J616",
             hostname: "MacBook-Pro",
             width: 3456, height: 2234, ppi: 254,
-            dynamicIsland: .off
+            dynamicIsland: .off,
+            isIntel: false
         ),
         IdentityPreset(
             id: "imac-4k",
@@ -143,29 +150,44 @@ struct IdentityPreset: Identifiable, Hashable {
             targetType: "J456",
             hostname: "iMac",
             width: 3840, height: 2160, ppi: 218,
-            dynamicIsland: .off
+            dynamicIsland: .off,
+            isIntel: false
         ),
         IdentityPreset(
             id: "mbp16-catalina-i9",
-            displayName: "MacBook Pro 16\" Intel i9-9980HK (Catalina x86_64)",
+            displayName: "MacBook Pro 16\" Intel i9-9980HK (x86_64)",
             model: "MacBookPro16,1",
             cpuBrand: "Intel(R) Core(TM) i9-9980HK CPU @ 2.40GHz",
             board: "Mac-E1008331FDC96864",
             targetType: "J152f",
             hostname: "MacBook-Pro-Intel",
             width: 3072, height: 1920, ppi: 226,
-            dynamicIsland: .off
+            dynamicIsland: .off,
+            isIntel: true
         ),
         IdentityPreset(
             id: "macpro71-xeon",
-            displayName: "Mac Pro 7,1 Intel Xeon W-3275M (Catalina x86_64)",
+            displayName: "Mac Pro 7,1 Intel Xeon W-3275M (x86_64)",
             model: "MacPro7,1",
             cpuBrand: "Intel(R) Xeon(R) W-3275M CPU @ 2.50GHz",
             board: "Mac-27AD2F918AE68F61",
             targetType: "J160",
             hostname: "Mac-Pro-Intel",
             width: 3840, height: 2160, ppi: 218,
-            dynamicIsland: .off
+            dynamicIsland: .off,
+            isIntel: true
+        ),
+        IdentityPreset(
+            id: "imac202-i9",
+            displayName: "iMac 27\" 5K Intel i9-10910 (x86_64)",
+            model: "iMac20,2",
+            cpuBrand: "Intel(R) Core(TM) i9-10910 CPU @ 3.60GHz",
+            board: "Mac-AF89B6D9451A490B",
+            targetType: "J185f",
+            hostname: "iMac-Intel",
+            width: 2560, height: 1440, ppi: 218,
+            dynamicIsland: .off,
+            isIntel: true
         )
     ]
 }
@@ -176,6 +198,10 @@ struct MacOSReleaseOption: Identifiable, Hashable {
     let build: String
     let globalURL: String
     let cnMirrorURL: String
+
+    var isX86Only: Bool {
+        id.contains("10.15") || id.contains("10.14") || id.contains("x86")
+    }
 
     static let catalog: [MacOSReleaseOption] = [
         MacOSReleaseOption(
