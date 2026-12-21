@@ -245,6 +245,7 @@ final class VMStore: ObservableObject {
             } else {
                 _ = Self.runShell("pkill -f mac-touch-feeder; pkill -f ikernel-debian-arm64; pkill -f ikernel-bridge/dist/bin/gpu-host")
             }
+            _ = Self.runShell("pkill -f rosetta-vz-runner 2>/dev/null || true; pkill -f '19501' 2>/dev/null || true; hdiutil detach /tmp/catalina_full_mnt -force >/dev/null 2>&1 || true")
             await MainActor.run {
                 guard let self else { return }
                 self.runStates[vm.id] = .stopped
@@ -388,10 +389,14 @@ final class VMStore: ObservableObject {
             gpuOptEnv = "export GHOSTMAC_GPU_OPT_PROFILE=standard"
         }
 
+        let isX86Legacy = vm.macOSVersion.contains("10.15") || vm.macOSVersion.contains("10.14") || vm.macOSVersion.contains("x86_64")
+        let launcherScript = isX86Legacy
+            ? "\"\(root)/scripts/start-catalina-rosetta.sh\" --profile \"\(profilePath)\" --ram-gb \(vm.memoryGB) --disk \"\(vm.diskImagePath)\""
+            : "\"\(root)/scripts/start-ikernel-stack.sh\" --no-tablet --profile \"\(profilePath)\""
         let cmd = """
         export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
         \(gpuOptEnv)
-        "\(root)/scripts/start-ikernel-stack.sh" --no-tablet --profile "\(profilePath)" > "\(logFile)" 2>&1
+        \(launcherScript) > "\(logFile)" 2>&1
         """
         let rc = runShell(cmd)
         if rc == 0 {

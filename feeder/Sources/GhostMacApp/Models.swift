@@ -144,6 +144,28 @@ struct IdentityPreset: Identifiable, Hashable {
             hostname: "iMac",
             width: 3840, height: 2160, ppi: 218,
             dynamicIsland: .off
+        ),
+        IdentityPreset(
+            id: "mbp16-catalina-i9",
+            displayName: "MacBook Pro 16\" Intel i9-9980HK (Catalina x86_64)",
+            model: "MacBookPro16,1",
+            cpuBrand: "Intel(R) Core(TM) i9-9980HK CPU @ 2.40GHz",
+            board: "Mac-E1008331FDC96864",
+            targetType: "J152f",
+            hostname: "MacBook-Pro-Intel",
+            width: 3072, height: 1920, ppi: 226,
+            dynamicIsland: .off
+        ),
+        IdentityPreset(
+            id: "macpro71-xeon",
+            displayName: "Mac Pro 7,1 Intel Xeon W-3275M (Catalina x86_64)",
+            model: "MacPro7,1",
+            cpuBrand: "Intel(R) Xeon(R) W-3275M CPU @ 2.50GHz",
+            board: "Mac-27AD2F918AE68F61",
+            targetType: "J160",
+            hostname: "Mac-Pro-Intel",
+            width: 3840, height: 2160, ppi: 218,
+            dynamicIsland: .off
         )
     ]
 }
@@ -200,7 +222,7 @@ struct MacOSReleaseOption: Identifiable, Hashable {
         ),
         MacOSReleaseOption(
             id: "macos-10.15-catalina-x86",
-            title: "macOS 10.15.7 (Catalina — x86_64 Experimental)",
+            title: "macOS 10.15.7 (Catalina — x86_64 Rosetta 2 + Metal)",
             build: "19H2026",
             globalURL: "https://swcdn.apple.com/content/downloads/56/14/001-68446-A_6243289226/5555/InstallESDDmg.pkg",
             cnMirrorURL: "https://swcdn.apple.com/content/downloads/56/14/001-68446-A_6243289226/5555/InstallESDDmg.pkg"

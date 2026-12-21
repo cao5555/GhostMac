@@ -68,7 +68,7 @@ index 7e8a162..5b2bcdf 100644
  	return enc;
  }
 diff --git a/guest/bundle/src/RgfxMetalDevice.mm b/guest/bundle/src/RgfxMetalDevice.mm
-index 385b6e2..93a461b 100644
+index 385b6e2..635d01d 100644
 --- a/guest/bundle/src/RgfxMetalDevice.mm
 +++ b/guest/bundle/src/RgfxMetalDevice.mm
 @@ -1131,9 +1131,17 @@ @implementation RgfxMetalDevice {
@@ -89,6 +89,19 @@ index 385b6e2..93a461b 100644
  	if (self == nil) {
  		// Apple's IOGPU base declined the accelerator: its own device calls (RgfxIOGPUReplies.hpp)
  		// failed in this process, or its sandbox refused them.
+@@ -1699,10 +1707,12 @@ - (void)rgfxRingDoorbell:(uint32_t)ringId
+ 	const io_connect_t conn = rgfxKextConn(&_link);
+ 	// At the context's doorbell page, where the kext mapped one: a store the host takes, waking
+ 	// its consumer of the ring, with no call into the kext (RgfxDoorbellPage.hpp).
++#ifndef RGFX_CATALINA_BASE
+ 	if (_doorbellPage != nullptr) {
+ 		rgfxDoorbellPageRing(_doorbellPage, ringId);
+ 		return;
+ 	}
++#endif
+ 	// Else through our accelerator user client: the kext writes `ringId` to RGFX_REG_DOORBELL in
+ 	// BAR 0.
+ 	uint64_t scalar = ringId;
 diff --git a/guest/bundle/src/RgfxMetalPrivate.h b/guest/bundle/src/RgfxMetalPrivate.h
 index a4a9c8a..0b12164 100644
 --- a/guest/bundle/src/RgfxMetalPrivate.h
