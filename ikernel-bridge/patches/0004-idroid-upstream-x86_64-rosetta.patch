@@ -75,6 +75,18 @@ index 6303dd6..7d2a11e 100644
        if (!vm::range_in_guest(a[0], 8)) return Sys::fail(d::EFAULT_);
        memcpy(gp<uint8_t>(a[0]), &loader::g_cache.base, 8);
        return Sys::ok();
+diff --git a/kernel/bsd_fs.cpp b/kernel/bsd_fs.cpp
+index 0439473..88bf78a 100644
+--- a/kernel/bsd_fs.cpp
++++ b/kernel/bsd_fs.cpp
+@@ -335,6 +335,7 @@ int fd_guest_path(int fd, char* out) {
+ // (dirfd, path) -> host path, guest path.
+ int at_path(int64_t dirfd, const char* g, bool follow, char* host_out, char* guest_out = nullptr,
+             bool no_link_anywhere = false) {
++  if (!g || !gstr(reinterpret_cast<uint64_t>(g))) return d::EFAULT_;
+   if (g[0] == '/' || static_cast<int32_t>(dirfd) == d::AT_FDCWD_)
+     return path::resolve(g, follow, host_out, guest_out, nullptr, no_link_anywhere);
+   char base[path::kMax];
 diff --git a/kernel/bsd_sysctl.cpp b/kernel/bsd_sysctl.cpp
 index 011d54f..ff536c9 100644
 --- a/kernel/bsd_sysctl.cpp
@@ -1316,10 +1328,29 @@ index d38d068..a79fa1a 100644
  
  // Sets up the calling host thread to run guest code: alternate stack with its
 diff --git a/kernel/threads.cpp b/kernel/threads.cpp
-index 106e87e..a3c55dd 100644
+index 106e87e..026899a 100644
 --- a/kernel/threads.cpp
 +++ b/kernel/threads.cpp
-@@ -597,11 +597,23 @@ bool wq_start_regs(Worker* w, uint32_t flags, GuestRegs* r) {
+@@ -202,6 +202,9 @@ void* host_thread_main(void* arg) {
+     end_if_terminating();
+     futex(&th->suspend_count, FUTEX_WAIT_PRIVATE, c);
+   }
++#if defined(__x86_64__)
++  (void)syscall(SYS_arch_prctl, 0x1001 /* ARCH_SET_GS */, s.regs.x18);
++#endif
+   idroid_enter_guest_regs(&s.regs.x[0]);
+ }
+ 
+@@ -456,7 +459,7 @@ void start_worker(const Request& rq, WakeBatch* batch) {
+   pthread_attr_t attr;
+   pthread_attr_init(&attr);
+   pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+-  pthread_attr_setstacksize(&attr, 64 * 1024);
++  pthread_attr_setstacksize(&attr, 256 * 1024);
+   pthread_t t;
+   int create_err = 0;
+   if (g_fail_worker_create_count > 0) {
+@@ -597,11 +600,23 @@ bool wq_start_regs(Worker* w, uint32_t flags, GuestRegs* r) {
  
  void restart(trap::Ctx& c, const GuestRegs& r) {
    auto& m = c.uc->uc_mcontext;
@@ -1343,8 +1374,17 @@ index 106e87e..a3c55dd 100644
    c.th->tsd = r.x18;
    *reinterpret_cast<uint32_t*>(r.x18 + g_reg.mach_thread_self_offset) = c.th->thread_port;
  }
+@@ -759,7 +774,7 @@ int start(Start* s) {
+   pthread_attr_t attr;
+   pthread_attr_init(&attr);
+   pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+-  pthread_attr_setstacksize(&attr, 64 * 1024);
++  pthread_attr_setstacksize(&attr, 256 * 1024);
+   pthread_t t;
+   int err = create_host_thread(&t, &attr, host_thread_main, s);
+   pthread_attr_destroy(&attr);
 diff --git a/kernel/trap.cpp b/kernel/trap.cpp
-index 9cd3bc9..eb21660 100644
+index 9cd3bc9..7f40434 100644
 --- a/kernel/trap.cpp
 +++ b/kernel/trap.cpp
 @@ -4,6 +4,7 @@
@@ -1375,7 +1415,7 @@ index 9cd3bc9..eb21660 100644
  }
  
  }  // namespace
-@@ -55,9 +62,55 @@ static void call(ucontext_t* uc) {
+@@ -55,9 +62,59 @@ static void call(ucontext_t* uc) {
    // Probes go in once the program is past its start (dyld maps over the cache's pages).
    probe_tick();
    Ctx c{uc, current_thread()};
@@ -1392,6 +1432,10 @@ index 9cd3bc9..eb21660 100644
 +      static_cast<uint64_t>(g[REG_RDX]), static_cast<uint64_t>(g[REG_R10]),
 +      static_cast<uint64_t>(g[REG_R8]),  static_cast<uint64_t>(g[REG_R9]),
 +      0, 0, 0};
++  const uint64_t sp = static_cast<uint64_t>(g[REG_RSP]);
++  if (vm::range_in_guest(sp + 8, 24)) {
++    memcpy(&a[6], reinterpret_cast<const void*>(sp + 8), 24);
++  }
 +  if (cls == 3u) {  // DARWIN_SYSCALL_CLASS_MDEP
 +    if (n_raw == 3) {  // thread_fast_set_cthread_self64
 +      if (c.th) c.th->tsd = a[0];
@@ -1433,7 +1477,7 @@ index 9cd3bc9..eb21660 100644
    uint64_t* x = c.x();
    uint64_t num = x[16];
    // The ARM time traps use a 32-bit call number in w16. The guest never sleeps.
-@@ -171,6 +224,7 @@ static void call(ucontext_t* uc) {
+@@ -171,6 +228,7 @@ static void call(ucontext_t* uc) {
      x[1] = r.v1;
      uc->uc_mcontext.pstate &= ~kCarry;
    }
