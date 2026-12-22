@@ -158,7 +158,7 @@ exec /mnt/rosetta/rosetta /mnt/host/rosetta_test/ikernel-linux-x86_64 \\
   --panel "${PROFILE_PANEL_WIDTH}x${PROFILE_PANEL_HEIGHT}@${PROFILE_PANEL_PPI}" \\
   --panel-port 27042 \\
   --gpu "tcp:\$GW:19501" \\
-  /sbin/launchd
+  /sbin/launchd >/mnt/host/catalina-launchd.log 2>&1
 EOF
 chmod +x "$ROOT_DIR/tmp/rosetta_test/guest-boot-catalina.sh"
 
