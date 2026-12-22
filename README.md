@@ -2,7 +2,7 @@
 
 **Run any Apple Silicon Mac identity — the M1–M6 series including Pro, Max and Ultra variants — as a native macOS VM with hardware Metal GPU acceleration, from macOS 11 Big Sur to macOS 27. Experimental x86_64 macOS 10.15 Catalina support via Apple Linux Rosetta 2. Manage everything in a native SwiftUI GUI, or stay headless and stream the guest to an Android tablet as its sole built-in touchscreen (~15 ms HEVC, Liquid Glass, Dynamic Island, native cursor).**
 
-> **macOS versions below 10.15 Catalina (10.14 Mojave and earlier) are not yet supported.**
+> **Minimum Host Requirement**: Apple Silicon Mac (M1–M6) with **16 GB unified memory minimum**. **macOS versions below 10.15 Catalina (10.14 Mojave and earlier) are not yet supported.**
 
 ### What's inside
 - **Native `GhostMac.app` (SwiftUI, arm64)**: sidebar VM switcher, Create VM wizard (disk size / RAM / identity / macOS version, custom storage folder, multi-threaded CDN download, local image auto-detect), Import Local VM, pop-out and fullscreen VM windows with a draggable Dynamic Island control bar, per-VM and all-VM log export.
