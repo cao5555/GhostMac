@@ -1052,10 +1052,49 @@ index d060cb2..94cc845 100644
  }
  
 diff --git a/kernel/iokit.cpp b/kernel/iokit.cpp
-index e7631a0..85817c6 100644
+index e7631a0..208e609 100644
 --- a/kernel/iokit.cpp
 +++ b/kernel/iokit.cpp
-@@ -1155,8 +1155,8 @@ void sync_display_timing() {
+@@ -823,12 +823,37 @@ void add_virtual_services() {
+                   {"IOGLESBundleName", str("AppleMetalGLRenderer")},
+                   {"IOGLESMetalBundleName", str("AppleMetalGLRenderer")},
+                   {"IOGLESDefaultUseMetal", flag(true)}};
+-  n.id = ++top;
++  const uint64_t accel_id = ++top;
++  n.id = accel_id;
+   n.planes = 1;
+   n.props.t = Value::kDict;
+   n.parent = gpu_parent;
+   g_nodes[gpu_parent].children.push_back(static_cast<int>(g_nodes.size()));
+   g_nodes.push_back(std::move(n));
++#if defined(__x86_64__)
++  // Link disp0 (IOFramebuffer) to RgfxAccelerator via IOFBDependentID and shared gpu parent
++  // so macOS 10.15 Catalina SkyLight/CoreDisplay binds the framebuffer to the Metal accelerator.
++  for (size_t i = 0; i < g_nodes.size(); ++i) {
++    if (g_nodes[i].cls != "IOMobileFramebufferShim") continue;
++    for (auto& kv : g_nodes[i].props.dict) {
++      if (kv.first == "IOFBDependentID") {
++        kv.second.t = Value::kNumber;
++        kv.second.num = accel_id;
++        kv.second.bits = 64;
++      }
++    }
++    if (gpu_parent >= 0 && g_nodes[i].parent != gpu_parent) {
++      int old_p = g_nodes[i].parent;
++      if (old_p >= 0) {
++        auto& ch = g_nodes[old_p].children;
++        ch.erase(std::remove(ch.begin(), ch.end(), static_cast<int>(i)), ch.end());
++      }
++      g_nodes[i].parent = gpu_parent;
++      g_nodes[gpu_parent].children.push_back(static_cast<int>(i));
++    }
++    break;
++  }
++#endif
+ }
+ 
+ bool conforms(const Node& n, const std::string& cls);
+@@ -1155,8 +1180,8 @@ void sync_display_timing() {
        set_prop(n.props, "IOFBTransform", make_num(w > h ? 0 : 3, 32));
        if (Value* da = find_mut(n.props, "DisplayAttributes")) {
          if (Value* pa = find_mut(*da, "ProductAttributes")) {
@@ -1066,7 +1105,7 @@ index e7631a0..85817c6 100644
            set_prop(*pa, "MaxHorizontalImageSize", make_num(w_cm, 32));
            set_prop(*pa, "MaxVerticalImageSize", make_num(h_cm, 32));
          }
-@@ -1415,21 +1415,116 @@ void load() {
+@@ -1415,21 +1440,119 @@ void load() {
    path::resolve("/System/Library/Caches/idroid/registry.bin", true, hp);
    int fd = open(hp, O_RDONLY | O_CLOEXEC);
    if (fd < 0) {
@@ -1163,10 +1202,12 @@ index e7631a0..85817c6 100644
 +         {"IOFBGammaCount", mk_num(256, 32)},
 +         {"IOFBGammaWidth", mk_num(10, 32)},
 +         {"IOFBMemorySize", mk_num(32ull * 1024 * 1024, 64)},
-+         {"IOFBNeedsRefresh", mk_num(0, 32)}});
++         {"IOFBNeedsRefresh", mk_num(0, 32)},
++         {"built-in", mk_num(1, 32)}});
 +    {
 +      Value vid; vid.t = Value::kNumber; vid.num = 0x0610; vid.bits = 32;
 +      Value pid; pid.t = Value::kNumber; pid.num = 0xa040; pid.bits = 32;
++      Value disp_params; disp_params.t = Value::kDict;
 +      add(disp_idx, "display0", "AppleBacklightDisplay",
 +          {"AppleBacklightDisplay", "IODisplayConnect", "IODisplay",
 +           "IOService", "IORegistryEntry", "OSObject"},
@@ -1174,6 +1215,7 @@ index e7631a0..85817c6 100644
 +          {{"IOClass", mk_str("AppleBacklightDisplay")},
 +           {"DisplayVendorID", vid},
 +           {"DisplayProductID", pid},
++           {"IODisplayParameters", std::move(disp_params)},
 +           {"IODisplayPrefsKey", mk_str("IOService:/AppleACPIPlatformExpert/disp0/display0")}});
 +    }
 +  } else {
@@ -1197,7 +1239,7 @@ index e7631a0..85817c6 100644
    // MobileGestalt reads the backing scale from IODeviceTree:/chosen (fwprep/registry.go).
    if (identity::display_scale() != 3) {
      for (auto& n : g_nodes) {
-@@ -4850,7 +4945,8 @@ int32_t button_method(Connection& cn, uint32_t selector, const std::vector<uint6
+@@ -4850,7 +4973,8 @@ int32_t button_method(Connection& cn, uint32_t selector, const std::vector<uint6
  bool accepting(const std::string& cls) {
    return cls == "AppleMobileFileIntegrity" || cls == "IOKitDiagnostics" || cls == "AppleSEPManager" ||
           cls == "AppleKeyStore" || cls == "IOPMrootDomain" || cls == "IOMobileFramebufferShim" ||
@@ -1207,7 +1249,153 @@ index e7631a0..85817c6 100644
  }
  
  // The layout properties of an IOSurface creation dictionary.
-@@ -5865,6 +5961,10 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
+@@ -5364,6 +5488,39 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
+         out.u64(kFrameInfoQueueBytes);
+         return true;
+       }
++#if defined(__x86_64__)
++      if (n.cls == "IOMobileFramebufferShim") {
++        // Classic Intel IOFramebuffer apertures:
++        // 0 = kIOFBSystemAperture, 100 = kIOFBCursorMemory, 110 = kIOFBVRAMMemory.
++        static uint64_t g_fb_vram = 0;
++        static uint64_t g_fb_cursor = 0;
++        const uint64_t fb_bytes = std::max<uint64_t>(
++            32ull * 1024 * 1024,
++            ((uint64_t)kPanelWidth * (uint64_t)kPanelHeight * 4ull + 0xfff) & ~0xfffull);
++        constexpr uint64_t kCursorBytes = 64 * 1024;
++        if (mtype == 100 /* kIOFBCursorMemory */) {
++          if (!g_fb_cursor &&
++              vm::map_anon(&g_fb_cursor, kCursorBytes, 0, 1, PROT_READ | PROT_WRITE) != 0) {
++            out.ret = kIOReturnNoMemory;
++            return true;
++          }
++          out.u64(g_fb_cursor);
++          out.u64(kCursorBytes);
++          return true;
++        }
++        if (mtype == 0 /* kIOFBSystemAperture */ || mtype == 110 /* kIOFBVRAMMemory */) {
++          if (!g_fb_vram &&
++              vm::map_anon(&g_fb_vram, fb_bytes, 0, 1, PROT_READ | PROT_WRITE) != 0) {
++            out.ret = kIOReturnNoMemory;
++            return true;
++          }
++          out.u64(g_fb_vram);
++          out.u64(fb_bytes);
++          return true;
++        }
++        ILOG(kMissing, "IOFramebuffer map_memory unknown mtype %u", mtype);
++      }
++#endif
+       if (mtype != 0) {
+         out.ret = kIOReturnUnsupported;
+         return true;
+@@ -5854,6 +6011,105 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
+           }
+         }
+       } else if (cls == "IOMobileFramebufferShim") {
++#if defined(__x86_64__)
++        // Classic Intel IOFramebuffer UserClient (macOS 10.15 Catalina SkyLight / WindowServer).
++        struct IOFBPixelInfo {
++          uint32_t bytesPerRow;
++          uint32_t bytesPerPlane;
++          uint32_t bitsPerPixel;
++          uint32_t pixelType;
++          uint32_t componentCount;
++          uint32_t bitsPerComponent;
++          uint32_t componentMasks[16];
++          char pixelFormat[64];
++          uint32_t flags;
++          uint32_t activeWidth;
++          uint32_t activeHeight;
++          uint32_t reserved[2];
++        };
++        struct IOFBModeInfo {
++          uint32_t nominalWidth;
++          uint32_t nominalHeight;
++          uint32_t refreshRate;
++          int32_t maxDepthIndex;
++          uint32_t flags;
++          uint16_t imageWidth;
++          uint16_t imageHeight;
++          uint32_t reserved[3];
++        };
++        if (selector == 1 && (inband_out >= sizeof(IOFBPixelInfo) || (ool_addr && ool_out >= sizeof(IOFBPixelInfo)))) {
++          // getPixelInformation(mode, depth, aperture)
++          IOFBPixelInfo pi{};
++          pi.bytesPerRow = kPanelWidth * 4;
++          pi.bytesPerPlane = 0;
++          pi.bitsPerPixel = 32;
++          pi.pixelType = 1;  // kIORGBDirectPixels
++          pi.componentCount = 3;
++          pi.bitsPerComponent = 8;
++          pi.componentMasks[0] = 0x00ff0000u;
++          pi.componentMasks[1] = 0x0000ff00u;
++          pi.componentMasks[2] = 0x000000ffu;
++          snprintf(pi.pixelFormat, sizeof pi.pixelFormat, "--------RRRRRRRRGGGGGGGGBBBBBBBB");
++          pi.activeWidth = kPanelWidth;
++          pi.activeHeight = kPanelHeight;
++          if (ool_addr && ool_out >= sizeof pi) {
++            trap::copy_out(ool_addr, &pi, sizeof pi);
++            ool_written = sizeof pi;
++            inband_out = 0;
++          } else {
++            obytes.resize(sizeof pi);
++            memcpy(obytes.data(), &pi, sizeof pi);
++            inband_out = sizeof pi;
++          }
++        } else if (selector == 2 && scalar_out >= 2) {
++          // getCurrentDisplayMode -> (modeID=1, depth=0)
++          oscal[0] = 1;
++          oscal[1] = 0;
++        } else if (selector == 5 && (inband_out >= sizeof(IOFBModeInfo) || (ool_addr && ool_out >= sizeof(IOFBModeInfo)))) {
++          // getInformationForDisplayMode(mode)
++          IOFBModeInfo mi{};
++          mi.nominalWidth = kPanelWidth;
++          mi.nominalHeight = kPanelHeight;
++          mi.refreshRate = 60u << 16;
++          mi.maxDepthIndex = 0;
++          mi.flags = 0x02400407u;  // Valid | Safe | Default | BuiltIn | AcceleratorBacked | Native
++          mi.imageWidth = 345;
++          mi.imageHeight = 215;
++          if (ool_addr && ool_out >= sizeof mi) {
++            trap::copy_out(ool_addr, &mi, sizeof mi);
++            ool_written = sizeof mi;
++            inband_out = 0;
++          } else {
++            obytes.resize(sizeof mi);
++            memcpy(obytes.data(), &mi, sizeof mi);
++            inband_out = sizeof mi;
++          }
++        } else if (selector == 6 && scalar_out >= 1) {
++          // getDisplayModeCount -> 1
++          oscal[0] = 1;
++        } else if (selector == 7 && (inband_out >= 4 || (ool_addr && ool_out >= 4))) {
++          // getDisplayModes -> {1}
++          int32_t mode_id = 1;
++          if (ool_addr && ool_out >= 4) {
++            trap::copy_out(ool_addr, &mode_id, 4);
++            ool_written = 4;
++            inband_out = 0;
++          } else {
++            obytes.resize(4);
++            memcpy(obytes.data(), &mode_id, 4);
++            inband_out = 4;
++          }
++        } else if (selector == 8 && scalar_out >= 1) {
++          // getVRAMMapOffset -> 0 (or GetDisplaySize if 2 scalars asked)
++          oscal[0] = (scalar_out >= 2) ? kPanelWidth : 0;
++          if (scalar_out >= 2) oscal[1] = kPanelHeight;
++        } else if (selector == 18 && scalar_out >= 1) {
++          // getAttribute(attr) -> return 1 for power/connection queries, 0 otherwise
++          const uint32_t attr = !scalars.empty() ? static_cast<uint32_t>(scalars[0]) : 0;
++          oscal[0] = (attr == 0x706f7772u /* 'powr' */ || attr == 0x636f6e6eu /* 'conn' */ ||
++                      attr == 0x6664726du /* 'fdrm' */ || scalars.empty()) ? 1 : 0;
++        }
++#else
+         // The panel geometry (CLI --panel override or identity::get()). Everything else answers
+         // success with zeros.
+         if (selector == 8 && scalar_out >= 2) {  // GetDisplaySize
+@@ -5865,6 +6121,10 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
            const uint32_t ppi = kPanelPpi ? kPanelPpi : 227;
            float area_in[2] = {static_cast<float>(kPanelHeight) / ppi,
                                static_cast<float>(kPanelWidth) / ppi};
@@ -1218,6 +1406,14 @@ index e7631a0..85817c6 100644
            memcpy(obytes.data(), area_in, 8);
          } else if (selector == 12 && !scalars.empty()) {  // RequestPowerChange(on)
            const bool on = scalars[0] != 0;
+@@ -6022,6 +6282,7 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
+             swap_end(std::move(swap));
+           }
+         }
++#endif
+       } else if (conforms(g_nodes[cn.node], "AppleSMC")) {
+         // AppleSMCClient: 0 open, 1 close, 2 a command in libSMC's parameter block (0xa8
+         // bytes: the command at 0x2a, its index at 0x2c, the SMC's result at 0x28). An SMC
 diff --git a/kernel/iosurface.cpp b/kernel/iosurface.cpp
 index 635a48f..296fc99 100644
 --- a/kernel/iosurface.cpp
