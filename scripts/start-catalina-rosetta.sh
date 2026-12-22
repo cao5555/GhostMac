@@ -36,8 +36,7 @@ if ! pgrep -f "ikernel-bridge/dist/bin/gpu-host" >/dev/null 2>&1; then
 fi
 
 # 2. Ensure TCP bridge 0.0.0.0:19501 -> 127.0.0.1:19500 (GPU) and 127.0.0.1:27042 -> <vm-ip>:27042 (Panel)
-nohup python3 - "$ROOT_DIR/tmp/catalina-vm-ip.txt" << 'PY' </dev/null >"$ROOT_DIR/logs/catalina-tcp-bridge.log" 2>&1 &
-# ghostmac_catalina_bridge
+cat << 'PY' > "$ROOT_DIR/tmp/ghostmac_catalina_bridge.py"
 import os, socket, sys, threading, time
 
 ip_file = sys.argv[1]
@@ -104,6 +103,9 @@ threading.Thread(target=serve_panel, daemon=True).start()
 while True:
     time.sleep(3600)
 PY
+nohup python3 "$ROOT_DIR/tmp/ghostmac_catalina_bridge.py" "$ROOT_DIR/tmp/catalina-vm-ip.txt" \
+  </dev/null >"$ROOT_DIR/logs/catalina-tcp-bridge.log" 2>&1 &
+sleep 1
 
 # 3. Attach Catalina BaseSystem.dmg read-only
 if [[ -f "$DISK_PATH" ]]; then
