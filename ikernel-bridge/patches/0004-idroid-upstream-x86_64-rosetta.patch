@@ -517,7 +517,7 @@ index 0000000..bae7bcb
 +
 +    .section .note.GNU-stack,"",@progbits
 diff --git a/kernel/gpu.cpp b/kernel/gpu.cpp
-index c6790a9..270f281 100644
+index c6790a9..0f8512f 100644
 --- a/kernel/gpu.cpp
 +++ b/kernel/gpu.cpp
 @@ -12,6 +12,9 @@
@@ -845,7 +845,19 @@ index c6790a9..270f281 100644
  
  void write_corevideo_alignment() {
    const char* root = path::root();
-@@ -898,6 +1137,8 @@ void reset_after_fork() {
+@@ -841,7 +1080,11 @@ int32_t open(uint32_t type) {
+     g_opens++;
+     return 0;
+   }
++#if defined(__x86_64__)
++  if ((type & 0xffff) <= 5) return 0;
++#else
+   if ((type & 0xffff) == kIOGPUDeviceClient || (type & 0xffff) == 5) return 0;
++#endif
+   return kIOReturnUnsupported;
+ }
+ 
+@@ -898,6 +1141,8 @@ void reset_after_fork() {
    new (&g_lock) std::mutex();
    new (&g_connect_lock) std::mutex();
    new (&g_plain_lock) std::mutex();
@@ -854,20 +866,25 @@ index c6790a9..270f281 100644
    close_plain();  // also called on execve without a fork
    new (&g_ram_lock) std::mutex();
    // Exec can also reach here without before_fork. Drop low slots before
-@@ -937,7 +1178,20 @@ int32_t method(uint32_t type, uint32_t selector, std::span<const uint64_t> in,
+@@ -937,7 +1182,25 @@ int32_t method(uint32_t type, uint32_t selector, std::span<const uint64_t> in,
    if (!g_present) return kIOReturnUnsupported;
  
    if (type != kRgfxClient) {
 -    // The IOGPU base's device client.
 +    // The IOGPU / Catalina IOAccelDevice2 (type 5) base's device client.
 +#if defined(__x86_64__)
-+    if (type == 5 /* kIOAccelDeviceClientType on macOS 10.15 Catalina */) {
-+      if (selector == 9 /* set_client_name */) return 0;
-+      if (selector == 2 /* get_config */ && struct_out_max > 0) {
++    if ((type & 0xffff) <= 5 /* Catalina IOAccelSurface/Shared/Context/Device clients */) {
++      if (type == 5 && selector == 9 /* set_client_name */) return 0;
++      if (type == 5 && selector == 2 /* get_config */ && struct_out_max > 0) {
 +        struct_out.assign(static_cast<size_t>(struct_out_max), 0);
 +        if (struct_out.size() >= kIOGPUConfigSharedMemory + 8)
 +          memcpy(struct_out.data() + kIOGPUConfigSharedMemory, &g_record.region_size, 8);
 +        return 0;
++      }
++      if ((type == 0 || type == 2) && !out.empty()) {
++        // IOAccelCreateAccelID / IOAccelSurfaceControl -> return non-zero monotonic ID.
++        static std::atomic<uint64_t> next_accel_id{1};
++        out[0] = next_accel_id.fetch_add(1, std::memory_order_relaxed);
 +      }
 +      if (struct_out_max > 0) struct_out.assign(static_cast<size_t>(struct_out_max), 0);
 +      return 0;
@@ -1052,7 +1069,7 @@ index d060cb2..94cc845 100644
  }
  
 diff --git a/kernel/iokit.cpp b/kernel/iokit.cpp
-index e7631a0..b0e4870 100644
+index e7631a0..6b202e2 100644
 --- a/kernel/iokit.cpp
 +++ b/kernel/iokit.cpp
 @@ -77,9 +77,76 @@ namespace {
@@ -1132,7 +1149,7 @@ index e7631a0..b0e4870 100644
  }
  
  namespace {
-@@ -823,12 +890,37 @@ void add_virtual_services() {
+@@ -823,12 +890,56 @@ void add_virtual_services() {
                    {"IOGLESBundleName", str("AppleMetalGLRenderer")},
                    {"IOGLESMetalBundleName", str("AppleMetalGLRenderer")},
                    {"IOGLESDefaultUseMetal", flag(true)}};
@@ -1145,8 +1162,22 @@ index e7631a0..b0e4870 100644
    g_nodes[gpu_parent].children.push_back(static_cast<int>(g_nodes.size()));
    g_nodes.push_back(std::move(n));
 +#if defined(__x86_64__)
-+  // Link disp0 (IOFramebuffer) to RgfxAccelerator via IOFBDependentID and shared gpu parent
-+  // so macOS 10.15 Catalina SkyLight/CoreDisplay binds the framebuffer to the Metal accelerator.
++  // Link disp0 (IOFramebuffer) to RgfxAccelerator via IOFBDependentID, shared gpu parent,
++  // and IOAccelTypes / IOAccelIndex (which IOKit's IOAccelFindAccelerator reads via
++  // IORegistryEntryFromPath) so Catalina CoreDisplay binds disp0 to RgfxAccelerator.
++  std::string accel_path = "IOService:";
++  {
++    std::vector<std::string> segs;
++    int cur = static_cast<int>(g_nodes.size() - 1);
++    while (cur > 0) {
++      segs.push_back(g_nodes[cur].name);
++      cur = g_nodes[cur].parent;
++    }
++    for (auto it = segs.rbegin(); it != segs.rend(); ++it) {
++      accel_path += "/";
++      accel_path += *it;
++    }
++  }
 +  for (size_t i = 0; i < g_nodes.size(); ++i) {
 +    if (g_nodes[i].cls != "IOMobileFramebufferShim") continue;
 +    for (auto& kv : g_nodes[i].props.dict) {
@@ -1155,6 +1186,11 @@ index e7631a0..b0e4870 100644
 +        kv.second.num = accel_id;
 +        kv.second.bits = 64;
 +      }
++    }
++    g_nodes[i].props.dict.push_back({"IOAccelTypes", str(accel_path.c_str())});
++    {
++      Value idx0; idx0.t = Value::kNumber; idx0.num = 0; idx0.bits = 32;
++      g_nodes[i].props.dict.push_back({"IOAccelIndex", idx0});
 +    }
 +    if (gpu_parent >= 0 && g_nodes[i].parent != gpu_parent) {
 +      int old_p = g_nodes[i].parent;
@@ -1171,7 +1207,7 @@ index e7631a0..b0e4870 100644
  }
  
  bool conforms(const Node& n, const std::string& cls);
-@@ -1155,8 +1247,8 @@ void sync_display_timing() {
+@@ -1155,8 +1266,8 @@ void sync_display_timing() {
        set_prop(n.props, "IOFBTransform", make_num(w > h ? 0 : 3, 32));
        if (Value* da = find_mut(n.props, "DisplayAttributes")) {
          if (Value* pa = find_mut(*da, "ProductAttributes")) {
@@ -1182,7 +1218,7 @@ index e7631a0..b0e4870 100644
            set_prop(*pa, "MaxHorizontalImageSize", make_num(w_cm, 32));
            set_prop(*pa, "MaxVerticalImageSize", make_num(h_cm, 32));
          }
-@@ -1415,21 +1507,119 @@ void load() {
+@@ -1415,21 +1526,119 @@ void load() {
    path::resolve("/System/Library/Caches/idroid/registry.bin", true, hp);
    int fd = open(hp, O_RDONLY | O_CLOEXEC);
    if (fd < 0) {
@@ -1316,7 +1352,7 @@ index e7631a0..b0e4870 100644
    // MobileGestalt reads the backing scale from IODeviceTree:/chosen (fwprep/registry.go).
    if (identity::display_scale() != 3) {
      for (auto& n : g_nodes) {
-@@ -4844,13 +5034,39 @@ int32_t button_method(Connection& cn, uint32_t selector, const std::vector<uint6
+@@ -4844,13 +5053,39 @@ int32_t button_method(Connection& cn, uint32_t selector, const std::vector<uint6
    }
  }
  
@@ -1357,7 +1393,7 @@ index e7631a0..b0e4870 100644
  }
  
  // The layout properties of an IOSurface creation dictionary.
-@@ -5364,6 +5580,35 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
+@@ -5364,6 +5599,35 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
          out.u64(kFrameInfoQueueBytes);
          return true;
        }
@@ -1393,7 +1429,7 @@ index e7631a0..b0e4870 100644
        if (mtype != 0) {
          out.ret = kIOReturnUnsupported;
          return true;
-@@ -5854,6 +6099,116 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
+@@ -5854,6 +6118,116 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
            }
          }
        } else if (cls == "IOMobileFramebufferShim") {
@@ -1510,7 +1546,7 @@ index e7631a0..b0e4870 100644
          // The panel geometry (CLI --panel override or identity::get()). Everything else answers
          // success with zeros.
          if (selector == 8 && scalar_out >= 2) {  // GetDisplaySize
-@@ -5865,6 +6220,10 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
+@@ -5865,6 +6239,10 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
            const uint32_t ppi = kPanelPpi ? kPanelPpi : 227;
            float area_in[2] = {static_cast<float>(kPanelHeight) / ppi,
                                static_cast<float>(kPanelWidth) / ppi};
@@ -1521,7 +1557,7 @@ index e7631a0..b0e4870 100644
            memcpy(obytes.data(), area_in, 8);
          } else if (selector == 12 && !scalars.empty()) {  // RequestPowerChange(on)
            const bool on = scalars[0] != 0;
-@@ -6022,6 +6381,7 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
+@@ -6022,6 +6400,7 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
              swap_end(std::move(swap));
            }
          }
@@ -1529,6 +1565,23 @@ index e7631a0..b0e4870 100644
        } else if (conforms(g_nodes[cn.node], "AppleSMC")) {
          // AppleSMCClient: 0 open, 1 close, 2 a command in libSMC's parameter block (0xa8
          // bytes: the command at 0x2a, its index at 0x2c, the SMC's result at 0x28). An SMC
+@@ -6126,6 +6505,16 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
+           obytes.assign(resp.begin(), resp.end());
+           inband_out = static_cast<uint32_t>(resp.size());
+         }
++      } else if (cls == "IODisplayWrangler" && selector == 0 && scalar_out >= 1) {
++        // IOKit's _IOAccelCreateAccelID opens IOService:/IOResources/IODisplayWrangler (type 0)
++        // and calls selector 0 (in 2, out 1) to allocate a non-zero IOAccelID for VFBInitScreen.
++        static std::atomic<uint64_t> next_accel_id{1};
++        oscal[0] = next_accel_id.fetch_add(1, std::memory_order_relaxed);
++      } else if (cls == "IOHIDSystem" && selector == 7 && scalar_out >= 1) {
++        // IOHIDRegisterVirtualDisplay -> non-zero monotonic virtual display ID so
++        // CoreDisplay's VFBInitScreen binds vfb->wsDevice (0x8) instead of leaving it NULL.
++        static std::atomic<uint64_t> next_vdisp{1};
++        oscal[0] = next_vdisp.fetch_add(1, std::memory_order_relaxed);
+       } else if (cls == "IOPMrootDomain" && selector == 17 && scalar_out >= 1) {
+         // kPMRequestIdleSleepRevert -> bool (1 = awake / revert succeeded).
+         // powerd calls this in IOPMAssertionDeclareSystemActivityWithProperties;
 diff --git a/kernel/iosurface.cpp b/kernel/iosurface.cpp
 index 635a48f..296fc99 100644
 --- a/kernel/iosurface.cpp
