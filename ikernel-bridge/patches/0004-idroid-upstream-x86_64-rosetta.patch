@@ -1052,7 +1052,7 @@ index d060cb2..94cc845 100644
  }
  
 diff --git a/kernel/iokit.cpp b/kernel/iokit.cpp
-index e7631a0..d2c0039 100644
+index e7631a0..b0e4870 100644
 --- a/kernel/iokit.cpp
 +++ b/kernel/iokit.cpp
 @@ -77,9 +77,76 @@ namespace {
@@ -1393,7 +1393,7 @@ index e7631a0..d2c0039 100644
        if (mtype != 0) {
          out.ret = kIOReturnUnsupported;
          return true;
-@@ -5854,6 +6099,106 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
+@@ -5854,6 +6099,116 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
            }
          }
        } else if (cls == "IOMobileFramebufferShim") {
@@ -1430,7 +1430,7 @@ index e7631a0..d2c0039 100644
 +          pi.bytesPerRow = kPanelWidth * 4;
 +          pi.bytesPerPlane = 0;
 +          pi.bitsPerPixel = 32;
-+          pi.pixelType = 1;  // kIORGBDirectPixels
++          pi.pixelType = 2;  // kIORGBDirectPixels
 +          pi.componentCount = 3;
 +          pi.bitsPerComponent = 8;
 +          pi.componentMasks[0] = 0x00ff0000u;
@@ -1453,7 +1453,10 @@ index e7631a0..d2c0039 100644
 +          oscal[0] = 1;
 +          oscal[1] = 0;
 +        } else if (selector == 5 && (inband_out >= sizeof(IOFBModeInfo) || (ool_addr && ool_out >= sizeof(IOFBModeInfo)))) {
-+          // getInformationForDisplayMode(mode)
++          // getInformationForDisplayMode(mode): CoreDisplay asks for 0xCC (204) bytes
++          // (IOFBDisplayModeDescription = 36-byte IODisplayModeInformation + 168-byte IOTimingInformation).
++          constexpr size_t kModeDescSize = 0xCC;
++          uint8_t desc[kModeDescSize]{};
 +          IOFBModeInfo mi{};
 +          mi.nominalWidth = kPanelWidth;
 +          mi.nominalHeight = kPanelHeight;
@@ -1462,14 +1465,21 @@ index e7631a0..d2c0039 100644
 +          mi.flags = 0x02400407u;  // Valid | Safe | Default | BuiltIn | AcceleratorBacked | Native
 +          mi.imageWidth = 345;
 +          mi.imageHeight = 215;
-+          if (ool_addr && ool_out >= sizeof mi) {
-+            trap::copy_out(ool_addr, &mi, sizeof mi);
-+            ool_written = sizeof mi;
++          memcpy(desc, &mi, sizeof mi);
++          // IOTimingInformation at offset 0x24: appleTimingID = 0x226, flags = 0.
++          uint32_t timing_id = 0x226u;
++          memcpy(desc + 0x24, &timing_id, 4);
++          const size_t want = (ool_addr && ool_out >= kModeDescSize) ? kModeDescSize
++                            : (inband_out >= kModeDescSize) ? kModeDescSize
++                            : sizeof mi;
++          if (ool_addr && ool_out >= want) {
++            trap::copy_out(ool_addr, desc, want);
++            ool_written = want;
 +            inband_out = 0;
 +          } else {
-+            obytes.resize(sizeof mi);
-+            memcpy(obytes.data(), &mi, sizeof mi);
-+            inband_out = sizeof mi;
++            obytes.resize(want);
++            memcpy(obytes.data(), desc, want);
++            inband_out = static_cast<uint32_t>(want);
 +          }
 +        } else if (selector == 6 && scalar_out >= 1) {
 +          // getDisplayModeCount -> 1
@@ -1500,7 +1510,7 @@ index e7631a0..d2c0039 100644
          // The panel geometry (CLI --panel override or identity::get()). Everything else answers
          // success with zeros.
          if (selector == 8 && scalar_out >= 2) {  // GetDisplaySize
-@@ -5865,6 +6210,10 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
+@@ -5865,6 +6220,10 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
            const uint32_t ppi = kPanelPpi ? kPanelPpi : 227;
            float area_in[2] = {static_cast<float>(kPanelHeight) / ppi,
                                static_cast<float>(kPanelWidth) / ppi};
@@ -1511,7 +1521,7 @@ index e7631a0..d2c0039 100644
            memcpy(obytes.data(), area_in, 8);
          } else if (selector == 12 && !scalars.empty()) {  // RequestPowerChange(on)
            const bool on = scalars[0] != 0;
-@@ -6022,6 +6371,7 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
+@@ -6022,6 +6381,7 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
              swap_end(std::move(swap));
            }
          }
