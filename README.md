@@ -2,7 +2,7 @@
 
 **Run any Apple Silicon Mac identity — the M1–M6 series including Pro, Max, and Ultra variants — as a native macOS VM with hardware Metal GPU acceleration, from macOS 11 Big Sur to macOS 27. Includes experimental x86_64 macOS 10.15.7 Catalina support via Apple Linux Rosetta 2 *(not yet usable)*, a native SwiftUI VM manager (`GhostMac.app`), and an optional headless streaming mode to turn an Android tablet into a touch display.**
 
-> **Minimum Host Requirement**: Apple Silicon Mac (M1–M6) with **16 GB unified memory minimum** (macOS 13+ host; macOS 14+ recommended for Rosetta 2 Linux VMs).
+> **Minimum Host Requirement**: Apple Silicon Mac (M1–M6) running **macOS 13 Ventura or newer** with **16 GB unified memory minimum** *(Rosetta 2 is **not required** for ARM64 guest macOS 11–27; macOS 14 Sonoma+ with Rosetta 2 is only needed for experimental x86_64 guests)*.
 > **Guest OS Notice**: **Guest** macOS versions below 10.15 Catalina (10.14 Mojave and earlier) are **not yet supported**, and 10.15.7 Catalina is **experimental / not yet usable** (boot/GPU milestones live; desktop compositor pending).
 
 <p align="center">
@@ -13,7 +13,7 @@
 
 | Component | Minimum Requirement | Notes |
 |---|---|---|
-| **Host Mac** | Apple Silicon (M1–M6), macOS 13+ | Requires Hypervisor.framework (HVF); macOS 14+ recommended for Rosetta 2 Linux VMs (x86_64 Catalina) |
+| **Host Mac** | Apple Silicon (M1–M6), **macOS 13 Ventura+** | Requires Hypervisor.framework (HVF); Rosetta 2 is **not required** for ARM64 guests (macOS 14 Sonoma+ w/ Rosetta 2 only for experimental x86_64 Catalina) |
 | **Host Memory (RAM)** | **16 GB unified memory** | 8 GB for guest VM + 8 GB for host macOS, Metal `gpu-host`, and `VideoToolbox` |
 | **Host Storage** | **40–50 GB free disk space** | ~32 GB guest macOS rootfs + ~5 GB Debian ARM64 VM + ~1.3 GB NVDIMM files + build/shader cache headroom (64 GB+ recommended if keeping IPSW locally) |
 | **Android Tablet** *(optional)* | Android 11+ (API 30+), hardware HEVC decoder | Only required for Optional Headless Tablet Mode; USB-C cable (`adb`) or 5 GHz Wi-Fi LAN |
