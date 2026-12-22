@@ -1,9 +1,9 @@
 # GhostMac
 
-**Run any Apple Silicon Mac identity — the M1–M6 series including Pro, Max, and Ultra variants — as a native macOS VM with hardware Metal GPU acceleration, from macOS 11 Big Sur to macOS 27. Includes experimental x86_64 macOS 10.15.7 Catalina support via Apple Linux Rosetta 2, a native SwiftUI VM manager (`GhostMac.app`), and an optional headless streaming mode to turn an Android tablet into a touch display.**
+**Run any Apple Silicon Mac identity — the M1–M6 series including Pro, Max, and Ultra variants — as a native macOS VM with hardware Metal GPU acceleration, from macOS 11 Big Sur to macOS 27. Includes experimental x86_64 macOS 10.15.7 Catalina support via Apple Linux Rosetta 2 *(not yet usable)*, a native SwiftUI VM manager (`GhostMac.app`), and an optional headless streaming mode to turn an Android tablet into a touch display.**
 
-> **Minimum Host Requirement**: Apple Silicon Mac (M1–M6) with **16 GB unified memory minimum**.
-> **macOS versions below 10.15 Catalina (10.14 Mojave and earlier) are not yet supported.**
+> **Minimum Host Requirement**: Apple Silicon Mac (M1–M6) with **16 GB unified memory minimum** (macOS 13+ host; macOS 14+ recommended for Rosetta 2 Linux VMs).
+> **Guest OS Notice**: **Guest** macOS versions below 10.15 Catalina (10.14 Mojave and earlier) are **not yet supported**, and 10.15.7 Catalina is **experimental / not yet usable** (boot/GPU milestones live; desktop compositor pending).
 
 <p align="center">
   <img src="docs/assets/ghostmac-hero.jpg" alt="GhostMac running macOS 27.3 Liquid Glass with Dynamic Island" width="100%" />
