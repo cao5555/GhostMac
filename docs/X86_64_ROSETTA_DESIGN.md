@@ -71,5 +71,33 @@ Native ARM64 macOS gpu-host (KosmicKrisp -> Apple Silicon Metal) + GhostMac.app
   - Fixed `identity.cpp` (`GHOSTMAC_*` env overrides when no iDroid identity file exists) and `bsd_sysctl.cpp` (`hw.machine = "x86_64"`). **Verified Live** with Catalina `/usr/sbin/sysctl`: dynamically switched between `MacBookPro16,1` (`Intel(R) Core(TM) i9-9980HK`) and `MacPro7,1` (`Intel(R) Xeon(R) W-3275M`) with `hw.cputype = 16777223` (`CPU_TYPE_X86_64`).
   - Fixed x86_64 stack syscall arguments `a[6..8]` (`rsp+8..24`, unlocking 8-arg `kevent_qos` / `kevent_id` workloops), `bsd_fs.cpp` `at_path` pointer guard, worker thread `ARCH_SET_GS`, and `create_host_thread` default-attr fallback for glibc 2.36 under Apple Linux Rosetta 2.
   - **Verified Live**: Unmodified Apple macOS 10.15.7 Catalina `/sbin/launchd` (PID 1) booted cleanly under Apple Linux Rosetta 2 + full 4.8 MB `ikernel-linux-x86_64`, configured `lo0`, registered Mach special ports (`task_set_special_port`), spawned workqueue threads with zero thread/crash errors, and exited cleanly (`status 0x100`) on the minimal rootfs.
-- **M4.7 — Full Catalina System Volume `WindowServer` & OpenGL → Metal Bridge**:
-  - Extract a full macOS 10.15.7 Catalina rootfs (with `/System/Library/LaunchDaemons` + `dyld_shared_cache_x86_64h` + `WindowServer`), boot full multi-daemon `launchd`, and wire legacy macOS OpenGL (`CGL` / `OpenGL.framework`) through Zink/ANGLE → `reims-vgpu` → Apple Silicon Metal.
+> **⚠️ Support Notice**: **macOS versions below 10.15 Catalina (10.14 Mojave and earlier) are not yet supported.**
+
+- **M4.7a (Completed — Full 1.2 GB Catalina `/sbin/launchd` + 45+ Daemons Live Under Rosetta 2)**:
+  - Fixed x86_64 `ud2` syscall class validation (`cls == 1 || 2 || 3`), crash backtrace/register dump, and `REG_RIP = pc + 2` ordering in `signals.cpp` & `trap.cpp`.
+  - Fixed Catalina `<56`-byte `pthread_registration_data` (`tsd_offset = 0xe0`, `mach_thread_self_offset = 0x18`) in `bsd.cpp`.
+  - Fixed classic 56-byte `OOL_PORTS` `mach_ports_lookup` (MIG `3404`) reply and `MACH_MSG_OOL_PORTS_DESCRIPTOR` (`type == 2`) unpacking in `mig.cpp` (`xpcproxy` crashes dropped from 31 to **0**).
+  - **Verified Live**: `launchd` (PID 1) ran `Early boot complete.` and spawned **45+ real Catalina daemons & apps** (`syslogd`, `notifyd`, `opendirectoryd`, `configd`, `hidd`, `displaypolicyd`, `WindowServer -daemon`, `Installer Progress.app`, etc.).
+- **M4.7b (Completed — Live Hardware Apple Silicon M6 Metal GPU Inside x86_64 Catalina)**:
+  - Synthesized built-in Mac IOKit registry (`IOPlatformExpertDevice`, `IOResources`, `IOHIDSystem`, `IODisplayWrangler`, `IOSurfaceRoot`, `IOPMrootDomain`, `IOMobileFramebufferShim`/`IOFramebuffer`, `RgfxAccelerator`) in `iokit.cpp` when `registry.bin` is absent.
+  - Enabled SIP-disabled `csrctl` (`0x77`) on `__x86_64__` in `bsd_misc.cpp` and added Catalina `IOAccelDevice2` (`type == 5`) handling in `gpu.cpp`.
+  - Built native Catalina x86_64 `reims-graphics.bundle` (`-mmacosx-version-min=10.15 -DRGFX_CATALINA_BASE`, subclassing Catalina's `_MTLDevice` with `-_setAcceleratorService:`, zero `IOGPU.framework` dependency; exported as `ikernel-bridge/patches/0005-reims-vgpu-catalina-x86_64-bundle.patch`).
+  - **Verified Live**: `CATALINA_MTL_DEVICE_NAME=AMD - Apple M6`, `CATALINA_MTL_MAX_BUFFER=150994944`, `CATALINA_MTL_BUFFER_VAL=0xcafebabe`.
+- **M4.8 (Completed — `GhostMac.app` Integration & `virtiofs` GPU Prep)**:
+  - Integrated Intel Mac presets (`MacBookPro16,1`, `MacPro7,1`, `iMac20,2`), `macOS 10.15.7 Catalina`, **Import Local VM…**, **VM Disk Storage Folder** picker, and auto-detect local image with unified architecture-aware `Menu`s (greyed-out incompatible items) into `GhostMac.app`.
+  - Added `scripts/start-catalina-rosetta.sh` with `ghostmac_catalina_bridge.py` (`0.0.0.0:19501 -> 127.0.0.1:19500` GPU and `127.0.0.1:27042 -> <vm-ip>:27042` panel forwarding) and `ulimit -n 8192` to prevent `virtiofs` `EIO`.
+- **M4.9 (Completed — Live Hardware M6 Metal Blit & Pixel Readback in 1.74 ms)**:
+  - In `RgfxRingWriter.cpp` (`RGFX_CATALINA_BASE`), flushed held creates separately and rang `kRgfxAccelMethodDoorbell` unconditionally so `virtiofs` `msync` never clobbers host `consumerIdle=1`.
+  - In `gpu.cpp`, kept pre-RPC `msync` + `fsync` and added post-`WaitCompletions` `madvise(MADV_DONTNEED)` → `posix_fadvise(POSIX_FADV_DONTNEED)` cache eviction.
+  - **Verified Live**: `GPU_CB_STATUS=4 ERR=NONE`, `GPU_BLIT_RESULT=0x12345678_0xdeadbeef` (0.13 ms schedule, **1.74 ms** complete on Apple Silicon M6).
+- **M4.10–M4.11 (Completed — Classic `IOFramebuffer` Modes & Live `3072×1920` Shared-VRAM Scanout)**:
+  - Implemented classic x86_64 `IOFramebuffer` UserClient selectors (`1`, `2`, `5`, `6`, `7`, `8`, `18`) and fixed aperture types (`kIOFBSystemAperture=0`, `kIOFBCursorMemory=100`, `kIOFBVRAMMemory=110`).
+  - Added `-acceleratorPort` and `-sharedMemorySize` to `RgfxMetalDevice` under `RGFX_CATALINA_BASE`.
+  - Allocated shared `memfd_create("ghostmac_fb")` VRAM in PID 1 and registered 30 Hz `hostlink::set_scanout`; verified live `IDFB` `3072×1920` frames on `127.0.0.1:27042`.
+- **M4.12–M4.13 (Completed — Zero-Crash Catalina `WindowServer` `CoreDisplay` Init)**:
+  - Fixed `selector 5` to return the full **204-byte (`0xCC`)** `IOFBDisplayModeDescription` (`IODisplayModeInformation` + `IOTimingInformation`) and fixed `kIORGBDirectPixels = 2`.
+  - Linked `disp0` to `RgfxAccelerator` with dynamic `IOAccelTypes` / `IOAccelIndex` (read by `IOKit.framework`'s `_IOAccelFindAccelerator`), added monotonic IDs for `IODisplayWrangler` `selector 0` (`_IOAccelCreateAccelID`) and `IOHIDSystem` `selector 7` (`_IOHIDRegisterVirtualDisplay`), and opened `type 0..5` `IOAccel` clients.
+  - **Verified Live**: `WindowServer` passes `_CGXDisplayDriverInitialize` with **zero crashes**, connects to `gpu-host`, and streams live `3072×1920` frames to `GhostMac.app`.
+- **M4.14 (Next — Compositor Surface Swap to VRAM & First Desktop/Installer Window)**:
+  - Copy `WindowServer`'s composited `IOSurface` / `IOAccelSurface` into the shared `memfd` VRAM aperture so the boot progress bar transitions into the live Catalina installer/desktop UI.
+  - Resolve periodic `securityd` restart (`SIGILL`) on the recovery `BaseSystem.dmg` overlay.

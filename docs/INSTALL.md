@@ -12,7 +12,9 @@ This guide walks through building, configuring, and deploying **GhostMac** on an
   - *Tip*: Avoid running large local LLMs (e.g., Ollama) concurrently on a 16 GB host; `start-ikernel-stack.sh` prints a warning if `ollama` is detected.
 - **Storage**: **50 GB free disk space minimum** (~32 GB for the guest macOS rootfs image, ~5 GB for the Debian ARM64 VM image, ~1.3 GB for NVDIMM shared-memory backing files, and ~10 GB headroom for build artifacts and shader caches).
   - *Recommended*: **64 GB+ free** if you keep the downloaded macOS IPSW archive locally.
-- **Host OS**: macOS 15+ (tested on macOS 27.3 Beta `26C5047e`).
+- **Host OS**: macOS 13+ (macOS 14+ recommended for Rosetta 2 Linux VMs; tested on macOS 27.3 Beta `26C5047e`).
+
+> **Note**: **macOS versions below 10.15 Catalina (10.14 Mojave and earlier) are not yet supported.** Pre-built `GhostMac.app` preview releases (`.dmg` / `.tar.gz`) are available on [GitHub Releases (`v0.1.0`)](https://github.com/cao5555/GhostMac/releases/tag/v0.1.0).
 
 ### Android Tablet (Required)
 - **OS**: Android 11 or newer (API 30+).
@@ -39,22 +41,26 @@ For building the Android APK (`./android/build-apk.sh`), ensure Android Studio (
 
 ## 3. Clone GhostMac & Apply Upstream Patches
 
-GhostMac does not redistribute upstream copyleft source trees. Clone the upstream repositories into `ikernel-bridge/src/` and apply the 3 minimal patches provided in `ikernel-bridge/patches/`:
+GhostMac does not redistribute upstream copyleft source trees. Clone the upstream repositories into `ikernel-bridge/src/` and apply the 5 minimal patches provided in `ikernel-bridge/patches/`:
 
 ```bash
 git clone https://github.com/cao5555/GhostMac.git
 cd GhostMac
 mkdir -p ikernel-bridge/src
 
-# 1. Upstream iDroid (ikernel + fwprep)
+# 1. Upstream iDroid (ikernel + fwprep) — ARM64 NVDIMM SHM + x86_64 Rosetta 2 port
 git clone https://github.com/tiann/iDroid.git ikernel-bridge/src/idroid-upstream
 git -C ikernel-bridge/src/idroid-upstream apply \
   "$(pwd)/ikernel-bridge/patches/0001-idroid-upstream-nvdimm-shm.patch"
+git -C ikernel-bridge/src/idroid-upstream apply \
+  "$(pwd)/ikernel-bridge/patches/0004-idroid-upstream-x86_64-rosetta.patch"
 
-# 2. Upstream reims-vgpu (Metal/Vulkan bridge)
+# 2. Upstream reims-vgpu (Metal/Vulkan bridge) — region SHM + Catalina x86_64 bundle
 git clone <reims-vgpu-upstream-url> ikernel-bridge/src/reims-vgpu
 git -C ikernel-bridge/src/reims-vgpu apply \
   "$(pwd)/ikernel-bridge/patches/0002-reims-vgpu-region-shm.patch"
+git -C ikernel-bridge/src/reims-vgpu apply \
+  "$(pwd)/ikernel-bridge/patches/0005-reims-vgpu-catalina-x86_64-bundle.patch"
 
 # 3. Upstream metal2vulkan (macOS Liquid Glass DontUnroll fix)
 git clone <metal2vulkan-upstream-url> ikernel-bridge/src/metal2vulkan

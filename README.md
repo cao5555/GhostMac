@@ -19,10 +19,10 @@
 
 | Component | Minimum Requirement | Notes |
 |---|---|---|
-| **Host Mac** | Apple Silicon (M1–M6), macOS 15+ | Requires Hypervisor.framework (HVF) |
-| **Host Memory (RAM)** | **16 GB unified memory** | 8 GB fixed for headless guest VM + 8 GB for host macOS, Metal `gpu-host`, and `VideoToolbox` |
-| **Host Storage** | **50 GB free disk space** | ~32 GB guest macOS rootfs + ~5 GB Debian ARM64 VM + ~1.3 GB NVDIMM files + build/shader cache headroom (64 GB+ recommended if keeping IPSW locally) |
-| **Android Tablet** | Android 11+ (API 30+), hardware HEVC decoder | USB-C cable (`adb`) or 5 GHz Wi-Fi LAN |
+| **Host Mac** | Apple Silicon (M1–M6), macOS 13+ | Requires Hypervisor.framework (HVF); macOS 14+ recommended for Rosetta 2 Linux VMs (x86_64 Catalina) |
+| **Host Memory (RAM)** | **16 GB unified memory** | 8 GB for guest VM + 8 GB for host macOS, Metal `gpu-host`, and `VideoToolbox` |
+| **Host Storage** | **40–50 GB free disk space** | ~32 GB guest macOS rootfs + ~5 GB Debian ARM64 VM + ~1.3 GB NVDIMM files + build/shader cache headroom (64 GB+ recommended if keeping IPSW locally) |
+| **Android Tablet** *(optional)* | Android 11+ (API 30+), hardware HEVC decoder | Only required for Headless Tablet Mode; USB-C cable (`adb`) or 5 GHz Wi-Fi LAN |
 
 > **Wallpaper Recommendation (Public Release)**: Use a **static wallpaper** (e.g., Sonoma Horizon or static 4K Golden Gate) by default so lower-core Apple Silicon Macs stay cool and responsive without CPU-decoding 4K 10-bit HEVC aerial videos. See [docs/INSTALL.md](docs/INSTALL.md#6-prepare-the-guest-macos-rootfs-static-wallpaper-recommended) for details.
 
@@ -74,8 +74,8 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the full port map, memory l
 - `android/` — Kotlin Android Kiosk app (`MediaCodec` low-latency decoder, iOS 26+ Liquid Glass UI, raw multitouch + mouse/trackpad + soft keyboard) and standalone `build-apk.sh` (~2 s build, no Gradle required)
 - `ikernel-bridge/linux-vm/mactouch_shm/` — 55-line Linux ARM64 kernel module exposing QEMU NVDIMM as `MT_NORMAL` cacheable shared memory
 - `ikernel-bridge/patches/` — Minimal upstream patches for `idroid`, `reims-vgpu`, and `metal2vulkan`
-- `profiles/` — Declarative device-tree profiles (`mbp14-touch.toml`, `mba13-notchless.toml`, `mbp16-xdr.toml`, `imac-4k.toml`)
-- `scripts/` — Manual start/stop/profile/calibration scripts (`start-ikernel-stack.sh`, `start-local-window.sh`, `stop-ikernel-stack.sh`, `load-profile.py`, `calibrate-touch.sh`, `collect-logs.sh`)
+- `profiles/` — Declarative device-tree profiles (ARM64: `mbp14-touch.toml`, `mbp14-m1-pro.toml`, `mba13-notchless.toml`, `mbp16-xdr.toml`, `imac-4k.toml`, `macstudio-m2-ultra.toml`, `macstudio-m5-ultra.toml`; Intel x86_64: `mbp16-catalina-i9.toml`, `macpro71-xeon.toml`)
+- `scripts/` — Build & start/stop/profile/calibration scripts (`build-app.sh`, `start-ikernel-stack.sh`, `start-local-window.sh`, `start-catalina-rosetta.sh`, `stop-ikernel-stack.sh`, `load-profile.py`, `calibrate-touch.sh`, `collect-logs.sh`)
 - `config/` — `example.toml` (copy to `config/local.toml`, gitignored)
 - `docs/` — [ARCHITECTURE.md](docs/ARCHITECTURE.md), [ACCEPTANCE.md](docs/ACCEPTANCE.md), [TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md)
 
@@ -85,7 +85,8 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the full port map, memory l
 
 > **Note**: GhostMac does **not** redistribute macOS images, firmware, or proprietary Apple assets. Supply your own legally obtained macOS rootfs and build the upstream components with the patches in `ikernel-bridge/patches/`.
 
-### 1. Build the Native macOS GUI App (`GhostMac.app`) & Feeder
+### 1. Download or Build the Native macOS GUI App (`GhostMac.app`) & Feeder
+Pre-built preview releases (`.dmg` and `.tar.gz`) are available on [GitHub Releases (`v0.1.0`)](https://github.com/cao5555/GhostMac/releases/tag/v0.1.0) *(ad-hoc signed — run `xattr -cr /Applications/GhostMac.app` if Gatekeeper warns)*. To build from source:
 ```bash
 # Build & codesign dist/GhostMac.app (native SwiftUI + zero-copy Metal GUI, no Xcode required)
 ./scripts/build-app.sh
@@ -115,6 +116,9 @@ cp config/example.toml config/local.toml
 ./scripts/start-local-window.sh --profile mba13-notchless
 # Or try --profile mbp16-xdr | --profile imac-4k | --profile path/to/custom.toml
 
+# Option C (Experimental): Pre-Big Sur x86_64 macOS 10.15.7 Catalina via Rosetta 2 + Metal
+./scripts/start-catalina-rosetta.sh --profile profiles/mbp16-catalina-i9.toml --ram-gb 4
+
 # Stop all daemons (or simply click Apple Menu -> Shut Down inside guest macOS)
 ./scripts/stop-ikernel-stack.sh
 ```
@@ -128,10 +132,10 @@ cp config/example.toml config/local.toml
 
 Because GhostMac decouples guest macOS userland from Apple's XNU kernel, hardware kexts, and AGX GPU generation, we are evolving it into a general-purpose **Apple Silicon multi-version & custom-device-tree ARM64 macOS runtime**:
 
-- [x] **Phase 1 — Native Local Zero-Copy Metal Window (`ghostmac-window`)**: Run GhostMac directly in a native macOS window without an Android tablet (`< 1 ms` latency, zero VideoToolbox encode, full keyboard/mouse/scroll HID + hardware cursor plane).
-- [x] **Phase 2 — Declarative Device-Tree Profiles**: Switch guest identity (`Mac17,11` touch MBP, notchless MacBook Air, 16-inch XDR MBP, 4K iMac, custom DPI/aspect ratio, Dynamic Island) via `profiles/*.toml` and `--profile`.
-- [ ] **Phase 3 — Multi-Version ARM64 macOS Matrix**: Expand Darwin/IOKit/Metal SPI compatibility to boot older ARM64 macOS releases (macOS 11–26+) on the newest Apple Silicon Macs for legacy app testing and preservation.
-- [ ] **Phase 4 — Pre-Big Sur x86_64 macOS (Route 2: `ikernel-linux-x86_64` + Rosetta 2 / FEX-Emu)**: Run x86_64-only macOS (10.15 Catalina / 10.14 Mojave) at near-native speed with Metal offload. Foundation spec & x86_64 Mach-O/ABI prototype landed in [docs/X86_64_ROSETTA_DESIGN.md](docs/X86_64_ROSETTA_DESIGN.md) and `ikernel-bridge/x86_64-proto/`.
+- [x] **Phase 1 — Native Local Zero-Copy Metal Window (`ghostmac-window` & `GhostMac.app`)**: Run GhostMac directly in a native SwiftUI/Metal macOS GUI without an Android tablet (`< 1 ms` latency, zero VideoToolbox encode, VM creation/import wizard, custom disk folder, pop-out fullscreen window with draggable Dynamic Island control bar, log export, full keyboard/mouse/scroll HID + hardware cursor plane).
+- [x] **Phase 2 — Declarative Device-Tree Profiles**: Switch guest identity (`Mac17,11` touch MBP, `M1 Pro`, `M2 Ultra`, `M5 Ultra`, notchless MacBook Air, 16-inch XDR MBP, 4K iMac, Intel `MacBookPro16,1` / `MacPro7,1`, custom DPI/aspect ratio, Dynamic Island) via `profiles/*.toml` and `--profile`.
+- [ ] **Phase 3 — Multi-Version ARM64 macOS Matrix** *(in progress)*: GUI catalog covers macOS 11–27 (live-verified on macOS 27.3 `26C5047e`). Expanding Darwin/IOKit/Metal SPI compatibility for older ARM64 macOS releases.
+- [ ] **Phase 4 — Pre-Big Sur x86_64 macOS (Route 2: `ikernel-linux-x86_64` + Apple Linux Rosetta 2)** *(M4.0–M4.13 live; compositor surface swap remaining)*: Unmodified Apple-signed macOS 10.15.7 Catalina `/sbin/launchd` + 45+ daemons run under Apple Linux Rosetta 2 (`VZLinuxRosettaDirectoryShare`), native Catalina x86_64 `reims-graphics.bundle` achieves verified hardware Apple Silicon M6 Metal blit & pixel readback (`1.74 ms`), shared-`memfd` `IOFramebuffer` scans out `3072×1920` frames on `:27042`, and `WindowServer` passes `CoreDisplay` initialization with zero crashes. Next: **M4.14** (compositor `IOSurface`/`IOAccelSurface` swap to VRAM for the first desktop/installer window). **Versions below macOS 10.15 Catalina (10.14 Mojave and earlier) are not yet supported.** Details in [docs/X86_64_ROSETTA_DESIGN.md](docs/X86_64_ROSETTA_DESIGN.md).
 
 ## Documentation
 - [Installation & Deployment Guide](docs/INSTALL.md)
@@ -149,4 +153,6 @@ Upstream patches and the Linux kernel module remain strictly under their respect
 - `ikernel-bridge/patches/0001-idroid-upstream-nvdimm-shm.patch`: **GPL-3.0-only**
 - `ikernel-bridge/patches/0002-reims-vgpu-region-shm.patch`: **GPL-2.0-or-later OR LGPL-3.0-or-later**
 - `ikernel-bridge/patches/0003-metal2vulkan-macos-dontunroll.patch`: **GPL-2.0-or-later OR LGPL-3.0-or-later**
+- `ikernel-bridge/patches/0004-idroid-upstream-x86_64-rosetta.patch`: **GPL-3.0-only**
+- `ikernel-bridge/patches/0005-reims-vgpu-catalina-x86_64-bundle.patch`: **GPL-2.0-or-later OR LGPL-3.0-or-later**
 - `qemu-patches/`: **GPL-2.0-only**
