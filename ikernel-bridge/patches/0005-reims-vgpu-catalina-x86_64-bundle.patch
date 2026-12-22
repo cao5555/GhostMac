@@ -120,3 +120,50 @@ index a4a9c8a..0b12164 100644
  
  // measured: macOS 27 and 26.6.1 (the x86-64 guest, on our device) Metal.framework — the base
  // device class's own selectors the Core Image link route calls on `super`, implemented only by
+diff --git a/guest/bundle/src/RgfxRingWriter.cpp b/guest/bundle/src/RgfxRingWriter.cpp
+index 6baf2ff..250f44e 100644
+--- a/guest/bundle/src/RgfxRingWriter.cpp
++++ b/guest/bundle/src/RgfxRingWriter.cpp
+@@ -568,6 +568,17 @@ bool RgfxRingWriter::tryPost(uint32_t type, const void *message, uint32_t size,
+ 
+ 	storeFence();
+ 	if (via != nullptr && via->control != nullptr) {
++#ifdef RGFX_CATALINA_BASE
++		// Over virtiofs, msync of the submit-ring page can clobber host kConsumerIdle=1 with 0,
++		// causing kext-side rgfxQueuePublish to skip the doorbell (rung 0). Flush held creates
++		// separately, write producer locally, then ring kRgfxAccelMethodDoorbell unconditionally.
++		if (!via->control->flushLater()) {
++			m_produced = producedBefore;
++			m_nextSeqno = seqno;
++			via->refused = true;
++			return false;
++		}
++#else
+ 		// The held messages go first, and the kext publishes this ring after them, as below: one
+ 		// call where two were made (the held, then the doorbell).
+ 		const RgfxQueuePublish publish = {via->queue, m_produced, answered,
+@@ -587,15 +598,24 @@ bool RgfxRingWriter::tryPost(uint32_t type, const void *message, uint32_t size,
+ 		case RgfxHeldPublish::kLeft:
+ 			break;
+ 		}
++#endif
+ 	}
+ 	store64(m_header + kProducer, m_produced);
+ 	fullFence();
+ 	// A walking host comes back to the ring by itself: it is rung only for what it answers in
+ 	// the doorbell's write, which the write names apart where the host takes that.
++#ifdef RGFX_CATALINA_BASE
++	// Over virtiofs (no hardware cache coherency), kConsumerIdle in the guest page cache can
++	// stay stale (0); always ring the doorbell RPC so ikernel flushes the submit ring to host.
++	if (m_doorbell)
++		m_doorbell(m_doorbellContext,
++		           answered && m_doorbellAsks ? m_ringId | RGFX_DOORBELL_ASKS : m_ringId);
++#else
+ 	const uint32_t idle = load32(m_header + kConsumerIdle);
+ 	if (m_doorbell && (idle == RGFX_CONSUMER_ASLEEP || (idle == RGFX_CONSUMER_WALKING && answered)))
+ 		m_doorbell(m_doorbellContext,
+ 		           answered && m_doorbellAsks ? m_ringId | RGFX_DOORBELL_ASKS : m_ringId);
++#endif
+ 
+ 	if (out_seqno)
+ 		*out_seqno = seqno;

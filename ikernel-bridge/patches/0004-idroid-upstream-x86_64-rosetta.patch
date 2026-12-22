@@ -517,7 +517,7 @@ index 0000000..bae7bcb
 +
 +    .section .note.GNU-stack,"",@progbits
 diff --git a/kernel/gpu.cpp b/kernel/gpu.cpp
-index c6790a9..e6c070a 100644
+index c6790a9..270f281 100644
 --- a/kernel/gpu.cpp
 +++ b/kernel/gpu.cpp
 @@ -12,6 +12,9 @@
@@ -771,20 +771,20 @@ index c6790a9..e6c070a 100644
      if (fd < 0) return -1;
      // A low fd can serve this call but cannot be cached across spawn's CLOEXEC_DEFAULT.
      fd = prefer_private(fd);
-@@ -657,8 +856,46 @@ int32_t host_method(uint32_t selector, std::span<const uint64_t> in, const std::
+@@ -657,8 +856,42 @@ int32_t host_method(uint32_t selector, std::span<const uint64_t> in, const std::
    rq.struct_in_size = static_cast<uint32_t>(struct_in.size());
    rq.struct_out_max = struct_out_max;
    for (size_t i = 0; i < in.size(); ++i) rq.in[i] = in[i];
 +  // On virtiofs file-backed /dev/mactouch_region (e.g. Apple Virtualization.framework Rosetta 2 VM),
-+  // mmap(MAP_SHARED) uses the guest page cache; flush dirty blocks before RPC and O_DIRECT-refresh after.
++  // mmap(MAP_SHARED) uses the guest page cache; flush dirty blocks before RPC and evict clean cache
++  // pages after WaitCompletions so the next CPU read fetches fresh host writes via FUSE_READ.
 +  auto sync_virtiofs_region = [&](bool pre) {
 +    if (!is_tcp_host() || g_region_fd < 0 || !g_window) return;
++    if (!pre && selector != kRgfxSelWaitCompletions) return;
 +    static int is_reg = -1;
-+    static int direct_fd = -1;
 +    if (is_reg < 0) {
 +      struct stat st{};
 +      is_reg = (fstat(g_region_fd, &st) == 0 && S_ISREG(st.st_mode)) ? 1 : 0;
-+      if (is_reg) direct_fd = ::open("/dev/mactouch_region", O_RDONLY | O_DIRECT | O_CLOEXEC);
 +    }
 +    if (!is_reg) return;
 +    std::vector<std::pair<uint64_t, uint64_t>> snaps;
@@ -797,16 +797,12 @@ index c6790a9..e6c070a 100644
 +      void* p = reinterpret_cast<void*>(g_window + off);
 +      if (pre) {
 +        msync(p, static_cast<size_t>(len), MS_SYNC);
-+      } else if (selector == kRgfxSelWaitCompletions && direct_fd >= 0) {
-+        // Pull fresh host-written completion ring + GPU output buffers bypassing guest page cache.
-+        size_t done = 0;
-+        while (done < static_cast<size_t>(len)) {
-+          size_t chunk = std::min<size_t>(static_cast<size_t>(len) - done, 1u << 20);
-+          ssize_t got = ::pread(direct_fd, static_cast<uint8_t*>(p) + done, chunk,
-+                                static_cast<off_t>(off + done));
-+          if (got <= 0) break;
-+          done += static_cast<size_t>(got);
-+        }
++      } else {
++        // First unmap PTEs so page_mapped() becomes false, then evict clean pages from the
++        // Linux page cache so subsequent reads fault fresh host writes via virtiofs FUSE_READ.
++        ::madvise(p, static_cast<size_t>(len), MADV_DONTNEED);
++        ::posix_fadvise(g_region_fd, static_cast<off_t>(off), static_cast<off_t>(len),
++                        POSIX_FADV_DONTNEED);
 +      }
 +    }
 +    if (pre) ::fsync(g_region_fd);
@@ -818,7 +814,7 @@ index c6790a9..e6c070a 100644
    give_connection(fd, generation, answered);
    if (!answered) {
      // The client ended under the call (its close here, or the host's end).
-@@ -684,7 +921,8 @@ int32_t host_method(uint32_t selector, std::span<const uint64_t> in, const std::
+@@ -684,7 +917,8 @@ int32_t host_method(uint32_t selector, std::span<const uint64_t> in, const std::
      if (!g_window || rp.map_offset > g_record.region_size ||
          rp.map_size > g_record.region_size - rp.map_offset ||
          mmap(reinterpret_cast<void*>(g_window + rp.map_offset), rp.map_size, PROT_READ | PROT_WRITE,
@@ -828,7 +824,7 @@ index c6790a9..e6c070a 100644
        logf("ikernel: no mapping of the GPU region's block at %#llx (%llu bytes, errno %d)",
             (unsigned long long)rp.map_offset, (unsigned long long)rp.map_size, errno);
        return kIOReturnNoMemory;
-@@ -762,7 +1000,9 @@ bool pci_ids(uint32_t* vendor_id, uint32_t* device_id) {
+@@ -762,7 +996,9 @@ bool pci_ids(uint32_t* vendor_id, uint32_t* device_id) {
  }
  bool is_host_pidfd(int fd) { return fd >= 0 && fd == g_host_pidfd; }
  bool has_host() {
@@ -839,7 +835,7 @@ index c6790a9..e6c070a 100644
    if (g_host_pidfd < 0) return kill(g_host_pid, 0) == 0 || errno == EPERM;
    pollfd peer{g_host_pidfd, POLLIN, 0};
    int n;
-@@ -773,6 +1013,9 @@ bool has_host() {
+@@ -773,6 +1009,9 @@ bool has_host() {
  }
  
  uint32_t surface_row_alignment() { return g_surface_rows; }
@@ -849,7 +845,7 @@ index c6790a9..e6c070a 100644
  
  void write_corevideo_alignment() {
    const char* root = path::root();
-@@ -898,6 +1141,8 @@ void reset_after_fork() {
+@@ -898,6 +1137,8 @@ void reset_after_fork() {
    new (&g_lock) std::mutex();
    new (&g_connect_lock) std::mutex();
    new (&g_plain_lock) std::mutex();
@@ -858,7 +854,7 @@ index c6790a9..e6c070a 100644
    close_plain();  // also called on execve without a fork
    new (&g_ram_lock) std::mutex();
    // Exec can also reach here without before_fork. Drop low slots before
-@@ -937,7 +1182,20 @@ int32_t method(uint32_t type, uint32_t selector, std::span<const uint64_t> in,
+@@ -937,7 +1178,20 @@ int32_t method(uint32_t type, uint32_t selector, std::span<const uint64_t> in,
    if (!g_present) return kIOReturnUnsupported;
  
    if (type != kRgfxClient) {
@@ -1056,7 +1052,7 @@ index d060cb2..94cc845 100644
  }
  
 diff --git a/kernel/iokit.cpp b/kernel/iokit.cpp
-index e7631a0..1dd4b8a 100644
+index e7631a0..85817c6 100644
 --- a/kernel/iokit.cpp
 +++ b/kernel/iokit.cpp
 @@ -1155,8 +1155,8 @@ void sync_display_timing() {
@@ -1070,7 +1066,7 @@ index e7631a0..1dd4b8a 100644
            set_prop(*pa, "MaxHorizontalImageSize", make_num(w_cm, 32));
            set_prop(*pa, "MaxVerticalImageSize", make_num(h_cm, 32));
          }
-@@ -1415,21 +1415,81 @@ void load() {
+@@ -1415,21 +1415,116 @@ void load() {
    path::resolve("/System/Library/Caches/idroid/registry.bin", true, hp);
    int fd = open(hp, O_RDONLY | O_CLOEXEC);
    if (fd < 0) {
@@ -1115,9 +1111,24 @@ index e7631a0..1dd4b8a 100644
 +                  {"serial-number", mk_data("C02GHOST0001")}});
 +    int res = add(root_idx, "IOResources", "IOResources",
 +                  {"IOResources", "IOService", "IORegistryEntry", "OSObject"}, 1);
++    Value hid_params;
++    hid_params.t = Value::kDict;
++    {
++      Value v; v.t = Value::kNumber; v.num = 500000000ull; v.bits = 64;
++      hid_params.dict.push_back({"HIDClickTime", v});
++      v.num = 83333333ull;
++      hid_params.dict.push_back({"HIDKeyRepeat", v});
++      v.num = 416666666ull;
++      hid_params.dict.push_back({"HIDInitialKeyRepeat", v});
++    }
 +    add(res, "IOHIDSystem", "IOHIDSystem",
 +        {"IOHIDSystem", "IOService", "IORegistryEntry", "OSObject"}, 1,
-+        {{"IOClass", mk_str("IOHIDSystem")}});
++        {{"IOClass", mk_str("IOHIDSystem")},
++         {"HIDParameters", std::move(hid_params)}});
++    add(res, "AppleGPUWrangler", "AppleGPUWrangler",
++        {"AppleGPUWrangler", "IOService", "IORegistryEntry", "OSObject"}, 1,
++        {{"IOClass", mk_str("AppleGPUWrangler")},
++         {"IONameMatched", mk_str("AppleGPUWrangler")}});
 +    Value pm_dict;
 +    pm_dict.t = Value::kDict;
 +    {
@@ -1139,12 +1150,32 @@ index e7631a0..1dd4b8a 100644
 +    add(pwr, "IOPMrootDomain", "IOPMrootDomain",
 +        {"IOPMrootDomain", "IOService", "IORegistryEntry", "OSObject"}, 5,
 +        {{"IOClass", mk_str("IOPMrootDomain")}});
-+    add(pe, "disp0", "IOMobileFramebufferShim",
++    auto mk_num = [](uint64_t x, uint32_t bits = 64) {
++      Value v; v.t = Value::kNumber; v.num = x; v.bits = bits; return v;
++    };
++    int disp_idx = add(pe, "disp0", "IOMobileFramebufferShim",
 +        {"IOMobileFramebufferShim", "IOMobileFramebuffer", "IOFramebuffer",
 +         "IOService", "IORegistryEntry", "OSObject"},
 +        1,
 +        {{"IOClass", mk_str("IOMobileFramebufferShim")},
-+         {"IOFBDependentID", mk_str("disp0")}});
++         {"IOFBDependentID", mk_num(0x100000108ull, 64)},
++         {"IOFBDependentIndex", mk_num(0, 32)},
++         {"IOFBGammaCount", mk_num(256, 32)},
++         {"IOFBGammaWidth", mk_num(10, 32)},
++         {"IOFBMemorySize", mk_num(32ull * 1024 * 1024, 64)},
++         {"IOFBNeedsRefresh", mk_num(0, 32)}});
++    {
++      Value vid; vid.t = Value::kNumber; vid.num = 0x0610; vid.bits = 32;
++      Value pid; pid.t = Value::kNumber; pid.num = 0xa040; pid.bits = 32;
++      add(disp_idx, "display0", "AppleBacklightDisplay",
++          {"AppleBacklightDisplay", "IODisplayConnect", "IODisplay",
++           "IOService", "IORegistryEntry", "OSObject"},
++          1,
++          {{"IOClass", mk_str("AppleBacklightDisplay")},
++           {"DisplayVendorID", vid},
++           {"DisplayProductID", pid},
++           {"IODisplayPrefsKey", mk_str("IOService:/AppleACPIPlatformExpert/disp0/display0")}});
++    }
 +  } else {
 +    std::vector<uint8_t> buf;
 +    uint8_t tmp[65536];
@@ -1166,7 +1197,17 @@ index e7631a0..1dd4b8a 100644
    // MobileGestalt reads the backing scale from IODeviceTree:/chosen (fwprep/registry.go).
    if (identity::display_scale() != 3) {
      for (auto& n : g_nodes) {
-@@ -5865,6 +5925,10 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
+@@ -4850,7 +4945,8 @@ int32_t button_method(Connection& cn, uint32_t selector, const std::vector<uint6
+ bool accepting(const std::string& cls) {
+   return cls == "AppleMobileFileIntegrity" || cls == "IOKitDiagnostics" || cls == "AppleSEPManager" ||
+          cls == "AppleKeyStore" || cls == "IOPMrootDomain" || cls == "IOMobileFramebufferShim" ||
+-         cls == "IOHIDSystem";
++         cls == "IOHIDSystem" || cls == "AppleGPUWrangler" || cls == "IODisplayWrangler" ||
++         cls == "AppleBacklightDisplay";
+ }
+ 
+ // The layout properties of an IOSurface creation dictionary.
+@@ -5865,6 +5961,10 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
            const uint32_t ppi = kPanelPpi ? kPanelPpi : 227;
            float area_in[2] = {static_cast<float>(kPanelHeight) / ppi,
                                static_cast<float>(kPanelWidth) / ppi};

@@ -164,8 +164,10 @@ exec /mnt/rosetta/rosetta /mnt/host/rosetta_test/ikernel-linux-x86_64 \\
 EOF
 chmod +x "$ROOT_DIR/tmp/rosetta_test/guest-boot-catalina.sh"
 
-# 5. Launch Apple Linux Rosetta 2 VM
+# 5. Launch Apple Linux Rosetta 2 VM (raise host fd limit so virtiofs never hits EIO under launchd)
+ulimit -n 8192 2>/dev/null || true
 nohup bash -c '
+ulimit -n 8192 2>/dev/null || true
 (
   sleep 1
   printf "/bin/busybox --install -s >/dev/null 2>&1\n"
