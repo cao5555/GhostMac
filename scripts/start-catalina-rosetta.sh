@@ -19,7 +19,12 @@ done
 eval "$(python3 "$ROOT_DIR/scripts/load-profile.py" --profile "$PROFILE" --shell)"
 echo "[start-catalina-rosetta] Identity: $PROFILE_MODEL / $PROFILE_CPU_BRAND / ${PROFILE_PANEL_WIDTH}x${PROFILE_PANEL_HEIGHT}@${PROFILE_PANEL_PPI}"
 
-mkdir -p "$ROOT_DIR/logs" "$ROOT_DIR/tmp" /tmp/catalina_full_mnt
+mkdir -p "$ROOT_DIR/logs" "$ROOT_DIR/tmp" "$ROOT_DIR/tmp/rosetta_test" /tmp/catalina_full_mnt
+rm -f "$ROOT_DIR/tmp/catalina-vm-ip.txt"
+
+# Stop any prior Catalina Rosetta runner cleanly
+pkill -f "rosetta-vz-runner" 2>/dev/null || true
+pkill -f "ghostmac_catalina_bridge" 2>/dev/null || true
 
 # 1. Ensure native Apple Silicon Metal gpu-host is running
 export MACTOUCH_GPU_REGION_SHM="$ROOT_DIR/tmp/mactouch-gpu-region.bin"
@@ -30,32 +35,75 @@ if ! pgrep -f "ikernel-bridge/dist/bin/gpu-host" >/dev/null 2>&1; then
   sleep 1
 fi
 
-# 2. Ensure TCP bridge 0.0.0.0:19501 -> 127.0.0.1:19500 for VZNAT Rosetta VM
-if ! lsof -nP -iTCP:19501 -sTCP:LISTEN >/dev/null 2>&1; then
-  nohup python3 -c '
-import socket, threading
+# 2. Ensure TCP bridge 0.0.0.0:19501 -> 127.0.0.1:19500 (GPU) and 127.0.0.1:27042 -> <vm-ip>:27042 (Panel)
+nohup python3 - "$ROOT_DIR/tmp/catalina-vm-ip.txt" << 'PY' </dev/null >"$ROOT_DIR/logs/catalina-tcp-bridge.log" 2>&1 &
+# ghostmac_catalina_bridge
+import os, socket, sys, threading, time
+
+ip_file = sys.argv[1]
+
 def pipe(a, b):
     try:
         while True:
             d = a.recv(65536)
-            if not d: break
+            if not d:
+                break
             b.sendall(d)
-    except Exception: pass
+    except Exception:
+        pass
     finally:
         for x in (a, b):
             try: x.close()
             except Exception: pass
-s = socket.socket()
-s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-s.bind(("0.0.0.0", 19501))
-s.listen(16)
+
+def serve_gpu():
+    s = socket.socket()
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    try:
+        s.bind(("0.0.0.0", 19501))
+    except OSError:
+        return
+    s.listen(32)
+    while True:
+        c, _ = s.accept()
+        try:
+            u = socket.create_connection(("127.0.0.1", 19500), timeout=5)
+            threading.Thread(target=pipe, args=(c, u), daemon=True).start()
+            threading.Thread(target=pipe, args=(u, c), daemon=True).start()
+        except Exception:
+            c.close()
+
+def serve_panel():
+    s = socket.socket()
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    try:
+        s.bind(("127.0.0.1", 27042))
+    except OSError:
+        return
+    s.listen(16)
+    while True:
+        c, _ = s.accept()
+        vm_ip = ""
+        if os.path.exists(ip_file):
+            try:
+                vm_ip = open(ip_file).read().strip()
+            except Exception:
+                pass
+        if not vm_ip:
+            c.close()
+            continue
+        try:
+            u = socket.create_connection((vm_ip, 27042), timeout=3)
+            threading.Thread(target=pipe, args=(c, u), daemon=True).start()
+            threading.Thread(target=pipe, args=(u, c), daemon=True).start()
+        except Exception:
+            c.close()
+
+threading.Thread(target=serve_gpu, daemon=True).start()
+threading.Thread(target=serve_panel, daemon=True).start()
 while True:
-    c, _ = s.accept()
-    u = socket.create_connection(("127.0.0.1", 19500))
-    threading.Thread(target=pipe, args=(c, u), daemon=True).start()
-    threading.Thread(target=pipe, args=(u, c), daemon=True).start()
-' </dev/null >/dev/null 2>&1 &
-fi
+    time.sleep(3600)
+PY
 
 # 3. Attach Catalina BaseSystem.dmg read-only
 if [[ -f "$DISK_PATH" ]]; then
@@ -66,30 +114,62 @@ else
   exit 1
 fi
 
-# 4. Launch Apple Linux Rosetta 2 VM + ikernel-linux-x86_64
+# 4. Write clean guest boot script (avoids serial shell quoting issues)
+cat << EOF > "$ROOT_DIR/tmp/rosetta_test/guest-boot-catalina.sh"
+#!/bin/sh
+/bin/busybox --install -s >/dev/null 2>&1
+export PATH=/bin:/sbin:/usr/bin:/usr/sbin
+mount -t proc proc /proc 2>/dev/null
+mount -t sysfs sys /sys 2>/dev/null
+mkdir -p /tmp /dev /mnt/rosetta /mnt/catalina /tmp/ov_upper /tmp/ov_work /mnt/root /tmp/ik_s
+modprobe overlay 2>/dev/null
+modprobe virtio_net 2>/dev/null
+ip link set lo up
+ip link set eth0 up
+cat << 'DHCP' > /tmp/dhcp.sh
+#!/bin/sh
+if [ "\$1" = bound ]; then
+  ip addr flush dev "\$interface"
+  ip addr add "\$ip/\$mask" dev "\$interface"
+  ip route add default via "\$router"
+  echo "\$ip" > /mnt/host/catalina-vm-ip.txt
+fi
+DHCP
+chmod +x /tmp/dhcp.sh
+udhcpc -i eth0 -n -q -s /tmp/dhcp.sh
+GW=\$(ip route | awk '/default/{print \$3}')
+echo "[guest] IP=\$(cat /mnt/host/catalina-vm-ip.txt 2>/dev/null) GW=\$GW"
+mount -t virtiofs rosetta /mnt/rosetta
+mount -t virtiofs catalina /mnt/catalina
+ln -sf /mnt/host/mactouch-gpu-region.bin /dev/mactouch_region
+ln -sf /mnt/host/mactouch-gpu-surface-ram.bin /dev/mactouch_surface
+mount -t overlay overlay -o lowerdir=/mnt/catalina,upperdir=/tmp/ov_upper,workdir=/tmp/ov_work /mnt/root
+mkdir -p /mnt/root/private/var/run /mnt/root/private/tmp /mnt/root/private/var/db /mnt/root/private/var/preferences /mnt/root/System/Library/Extensions /mnt/root/Library/GPUBundles
+cp -r /mnt/host/rosetta_test/reims-graphics.bundle /mnt/root/Library/GPUBundles/reims-graphics.bundle
+chown -R 0:0 /mnt/root/Library/GPUBundles/reims-graphics.bundle
+chmod -R 755 /mnt/root/Library/GPUBundles/reims-graphics.bundle
+cp /mnt/host/rosetta_test/com.apple.WindowServer.plist /mnt/root/System/Library/LaunchDaemons/com.apple.WindowServer.plist
+export GHOSTMAC_MODEL="$PROFILE_MODEL"
+export GHOSTMAC_CPU_BRAND="$PROFILE_CPU_BRAND"
+export GHOSTMAC_BOARD="$PROFILE_BOARD"
+export IDROID_PANEL_BIND=0.0.0.0
+exec /mnt/rosetta/rosetta /mnt/host/rosetta_test/ikernel-linux-x86_64 \\
+  --root /mnt/root --scratch /tmp/ik_s \\
+  --panel "${PROFILE_PANEL_WIDTH}x${PROFILE_PANEL_HEIGHT}@${PROFILE_PANEL_PPI}" \\
+  --panel-port 27042 \\
+  --gpu "tcp:\$GW:19501" \\
+  /sbin/launchd
+EOF
+chmod +x "$ROOT_DIR/tmp/rosetta_test/guest-boot-catalina.sh"
+
+# 5. Launch Apple Linux Rosetta 2 VM
 nohup bash -c '
 (
   sleep 1
   printf "/bin/busybox --install -s >/dev/null 2>&1\n"
   printf "export PATH=/bin:/sbin:/usr/bin:/usr/sbin\n"
-  printf "mount -t proc proc /proc; mount -t sysfs sys /sys\n"
-  printf "mkdir -p /tmp /dev /mnt/rosetta /mnt/host /mnt/catalina /tmp/ov_upper /tmp/ov_work /mnt/root /tmp/ik_s\n"
-  printf "modprobe virtiofs; modprobe overlay; modprobe virtio_net\n"
-  printf "ip link set lo up; ip link set eth0 up\n"
-  printf "printf \"#!/bin/sh\\n[ \\\"\\$1\\\" = bound ] && ip addr add \\$ip/\\$mask dev \\$interface && ip route add default via \\$router\\n\" > /tmp/dhcp.sh; chmod +x /tmp/dhcp.sh\n"
-  printf "udhcpc -i eth0 -n -q -s /tmp/dhcp.sh\n"
-  printf "GW=\$(ip route | awk \"/default/{print \\$3}\")\n"
-  printf "mount -t virtiofs rosetta /mnt/rosetta\n"
-  printf "mount -t virtiofs hostshare /mnt/host\n"
-  printf "mount -t virtiofs catalina /mnt/catalina\n"
-  printf "ln -sf /mnt/host/mactouch-gpu-region.bin /dev/mactouch_region\n"
-  printf "ln -sf /mnt/host/mactouch-gpu-surface-ram.bin /dev/mactouch_surface\n"
-  printf "mount -t overlay overlay -o lowerdir=/mnt/catalina,upperdir=/tmp/ov_upper,workdir=/tmp/ov_work /mnt/root\n"
-  printf "mkdir -p /mnt/root/private/var/run /mnt/root/private/tmp /mnt/root/private/var/db /mnt/root/private/var/preferences /mnt/root/System/Library/Extensions /mnt/root/Library/GPUBundles\n"
-  printf "cp -r /mnt/host/rosetta_test/reims-graphics.bundle /mnt/root/Library/GPUBundles/reims-graphics.bundle\n"
-  printf "chown -R 0:0 /mnt/root/Library/GPUBundles/reims-graphics.bundle && chmod -R 755 /mnt/root/Library/GPUBundles/reims-graphics.bundle\n"
-  printf "cp /mnt/host/rosetta_test/com.apple.WindowServer.plist /mnt/root/System/Library/LaunchDaemons/com.apple.WindowServer.plist\n"
-  printf "GHOSTMAC_MODEL=\"'"$PROFILE_MODEL"'\" GHOSTMAC_CPU_BRAND=\"'"$PROFILE_CPU_BRAND"'\" GHOSTMAC_BOARD=\"'"$PROFILE_BOARD"'\" IDROID_PANEL_BIND=0.0.0.0 /mnt/rosetta/rosetta /mnt/host/rosetta_test/ikernel-linux-x86_64 --root /mnt/root --scratch /tmp/ik_s --panel '"${PROFILE_PANEL_WIDTH}x${PROFILE_PANEL_HEIGHT}@${PROFILE_PANEL_PPI}"' --panel-port 27042 --gpu tcp:\$GW:19501 /sbin/launchd\n"
+  printf "modprobe virtiofs 2>/dev/null; mkdir -p /mnt/host; mount -t virtiofs hostshare /mnt/host\n"
+  printf "sh /mnt/host/rosetta_test/guest-boot-catalina.sh\n"
   sleep 86400
 ) | "'"$ROOT_DIR"'/ikernel-bridge/x86_64-proto/rosetta-vz-runner" \
   --kernel "'"$ROOT_DIR"'/tmp/Image-virt" \
