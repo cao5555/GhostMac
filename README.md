@@ -1,12 +1,12 @@
 # GhostMac
 
-**Run any Apple Silicon Mac identity — M1 Pro to M6 Ultra — as a native macOS VM with hardware Metal GPU acceleration, from macOS 11 Big Sur to macOS 27. Experimental x86_64 macOS 10.15 Catalina support via Apple Linux Rosetta 2. Manage everything in a native SwiftUI GUI, or stay headless and stream the guest to an Android tablet as its sole built-in touchscreen (~15 ms HEVC, Liquid Glass, Dynamic Island, native cursor).**
+**Run any Apple Silicon Mac identity — the M1–M6 series including Pro, Max and Ultra variants — as a native macOS VM with hardware Metal GPU acceleration, from macOS 11 Big Sur to macOS 27. Experimental x86_64 macOS 10.15 Catalina support via Apple Linux Rosetta 2. Manage everything in a native SwiftUI GUI, or stay headless and stream the guest to an Android tablet as its sole built-in touchscreen (~15 ms HEVC, Liquid Glass, Dynamic Island, native cursor).**
 
 > **macOS versions below 10.15 Catalina (10.14 Mojave and earlier) are not yet supported.**
 
 ### What's inside
 - **Native `GhostMac.app` (SwiftUI, arm64)**: sidebar VM switcher, Create VM wizard (disk size / RAM / identity / macOS version, custom storage folder, multi-threaded CDN download, local image auto-detect), Import Local VM, pop-out and fullscreen VM windows with a draggable Dynamic Island control bar, per-VM and all-VM log export.
-- **Any-Mac identity**: ARM64 presets (M1 Pro, M2 Ultra, M5 Pro/Max/Ultra, M6) and Intel presets (MacBookPro16,1, MacPro7,1, iMac20,2). Incompatible OS/identity combos are greyed out.
+- **Any-Mac identity**: ARM64 identities across the M1–M6 series, including Pro / Max / Ultra variants (built-in presets cover M1 Pro, M2 Ultra, M5 Pro/Max/Ultra and M6; more can be added as `profiles/*.toml`) and Intel presets (MacBookPro16,1, MacPro7,1, iMac20,2). Incompatible OS/identity combos are greyed out.
 - **Hardware Metal GPU**: `ikernel` + `reims-vgpu` + `gpu-host` route guest Metal to the host Apple Silicon GPU.
 - **Experimental x86_64 Catalina (10.15.7)**: unmodified Apple-signed `launchd` and daemons run under Apple Linux Rosetta 2, with Catalina-side Metal on the host GPU. Desktop compositing is still in progress.
 - **Headless touch mode (original use case)**: zero host windows, stream to an Android tablet over `adb` or Wi-Fi.
