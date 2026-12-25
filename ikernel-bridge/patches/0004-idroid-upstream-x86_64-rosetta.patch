@@ -517,10 +517,18 @@ index 0000000..bae7bcb
 +
 +    .section .note.GNU-stack,"",@progbits
 diff --git a/kernel/gpu.cpp b/kernel/gpu.cpp
-index c6790a9..0f8512f 100644
+index c6790a9..58e80e6 100644
 --- a/kernel/gpu.cpp
 +++ b/kernel/gpu.cpp
-@@ -12,6 +12,9 @@
+@@ -1,6 +1,7 @@
+ // SPDX-License-Identifier: GPL-3.0-or-later
+ 
+ #include "gpu.h"
++#include "iokit.h"
+ 
+ #include <errno.h>
+ #include <fcntl.h>
+@@ -12,6 +13,9 @@
  #include <sys/socket.h>
  #include <sys/stat.h>
  #include <sys/un.h>
@@ -530,7 +538,7 @@ index c6790a9..0f8512f 100644
  #include <sys/syscall.h>
  #include <unistd.h>
  
-@@ -20,6 +23,7 @@
+@@ -20,6 +24,7 @@
  #include <initializer_list>
  #include <map>
  #include <mutex>
@@ -538,7 +546,7 @@ index c6790a9..0f8512f 100644
  #include <new>
  #include <string_view>
  
-@@ -321,7 +325,48 @@ void note_call(uint32_t selector, int32_t result, uint64_t now_us, uint64_t us)
+@@ -321,7 +326,48 @@ void note_call(uint32_t selector, int32_t result, uint64_t now_us, uint64_t us)
         report.submits_us / 1e3, getpid(), report.longest_selector, (unsigned long long)report.failed);
  }
  
@@ -587,7 +595,7 @@ index c6790a9..0f8512f 100644
    sockaddr_un addr{};
    addr.sun_family = AF_UNIX;
    const size_t len = g_host.size();
-@@ -331,19 +376,173 @@ bool connect_host(int fd) {
+@@ -331,19 +377,173 @@ bool connect_host(int fd) {
                   static_cast<socklen_t>(offsetof(sockaddr_un, sun_path) + len)) == 0;
  }
  
@@ -762,7 +770,7 @@ index c6790a9..0f8512f 100644
    iovec out[2] = {{const_cast<gpulink::Request*>(&rq), sizeof rq},
                    {const_cast<void*>(struct_in), rq.struct_in_size}};
    msghdr msg{};
-@@ -564,7 +763,7 @@ int take_plain() {
+@@ -564,7 +764,7 @@ int take_plain() {
        return fd;
      }
      // fork 必须看到所有已创建的连接，包括正在连接或等回复的。收发期间不持锁。
@@ -771,7 +779,7 @@ index c6790a9..0f8512f 100644
      if (fd < 0) return -1;
      // A low fd can serve this call but cannot be cached across spawn's CLOEXEC_DEFAULT.
      fd = prefer_private(fd);
-@@ -657,8 +856,42 @@ int32_t host_method(uint32_t selector, std::span<const uint64_t> in, const std::
+@@ -657,8 +857,42 @@ int32_t host_method(uint32_t selector, std::span<const uint64_t> in, const std::
    rq.struct_in_size = static_cast<uint32_t>(struct_in.size());
    rq.struct_out_max = struct_out_max;
    for (size_t i = 0; i < in.size(); ++i) rq.in[i] = in[i];
@@ -814,7 +822,7 @@ index c6790a9..0f8512f 100644
    give_connection(fd, generation, answered);
    if (!answered) {
      // The client ended under the call (its close here, or the host's end).
-@@ -684,7 +917,8 @@ int32_t host_method(uint32_t selector, std::span<const uint64_t> in, const std::
+@@ -684,7 +918,8 @@ int32_t host_method(uint32_t selector, std::span<const uint64_t> in, const std::
      if (!g_window || rp.map_offset > g_record.region_size ||
          rp.map_size > g_record.region_size - rp.map_offset ||
          mmap(reinterpret_cast<void*>(g_window + rp.map_offset), rp.map_size, PROT_READ | PROT_WRITE,
@@ -824,7 +832,7 @@ index c6790a9..0f8512f 100644
        logf("ikernel: no mapping of the GPU region's block at %#llx (%llu bytes, errno %d)",
             (unsigned long long)rp.map_offset, (unsigned long long)rp.map_size, errno);
        return kIOReturnNoMemory;
-@@ -762,7 +996,9 @@ bool pci_ids(uint32_t* vendor_id, uint32_t* device_id) {
+@@ -762,7 +997,9 @@ bool pci_ids(uint32_t* vendor_id, uint32_t* device_id) {
  }
  bool is_host_pidfd(int fd) { return fd >= 0 && fd == g_host_pidfd; }
  bool has_host() {
@@ -835,7 +843,7 @@ index c6790a9..0f8512f 100644
    if (g_host_pidfd < 0) return kill(g_host_pid, 0) == 0 || errno == EPERM;
    pollfd peer{g_host_pidfd, POLLIN, 0};
    int n;
-@@ -773,6 +1009,9 @@ bool has_host() {
+@@ -773,6 +1010,9 @@ bool has_host() {
  }
  
  uint32_t surface_row_alignment() { return g_surface_rows; }
@@ -845,19 +853,19 @@ index c6790a9..0f8512f 100644
  
  void write_corevideo_alignment() {
    const char* root = path::root();
-@@ -841,7 +1080,11 @@ int32_t open(uint32_t type) {
+@@ -841,7 +1081,11 @@ int32_t open(uint32_t type) {
      g_opens++;
      return 0;
    }
 +#if defined(__x86_64__)
-+  if ((type & 0xffff) <= 5) return 0;
++  if ((type & 0xffff) <= 5 || (type & 0xffff) == 0x20) return 0;
 +#else
    if ((type & 0xffff) == kIOGPUDeviceClient || (type & 0xffff) == 5) return 0;
 +#endif
    return kIOReturnUnsupported;
  }
  
-@@ -898,6 +1141,8 @@ void reset_after_fork() {
+@@ -898,6 +1142,8 @@ void reset_after_fork() {
    new (&g_lock) std::mutex();
    new (&g_connect_lock) std::mutex();
    new (&g_plain_lock) std::mutex();
@@ -866,14 +874,36 @@ index c6790a9..0f8512f 100644
    close_plain();  // also called on execve without a fork
    new (&g_ram_lock) std::mutex();
    // Exec can also reach here without before_fork. Drop low slots before
-@@ -937,7 +1182,25 @@ int32_t method(uint32_t type, uint32_t selector, std::span<const uint64_t> in,
+@@ -937,7 +1183,47 @@ int32_t method(uint32_t type, uint32_t selector, std::span<const uint64_t> in,
    if (!g_present) return kIOReturnUnsupported;
  
    if (type != kRgfxClient) {
 -    // The IOGPU base's device client.
 +    // The IOGPU / Catalina IOAccelDevice2 (type 5) base's device client.
 +#if defined(__x86_64__)
-+    if ((type & 0xffff) <= 5 /* Catalina IOAccelSurface/Shared/Context/Device clients */) {
++    if ((type & 0xffff) <= 5 || (type & 0xffff) == 0x20 /* Catalina IOAccelSurface/Shared/Context/Device clients */) {
++      if ((type == 0 || type == 0x20) &&
++          (selector == 0 || selector == 3 || selector == 12 || selector == 14) &&
++          struct_out_max >= 0x58) {
++        // IOAccelRead/WriteLockSurface[WithOptions] -> 88-byte IOAccelSurfaceInformation.
++        // Point address[0] directly at the shared /tmp/ghostmac_fb.bin VRAM so WindowServer composites into scanout.
++        struct_out.assign(static_cast<size_t>(struct_out_max), 0);
++        uint64_t va = iokit::x86_fb_vram_va();
++        uint32_t w = iokit::g_panel_width;
++        uint32_t h = iokit::g_panel_height;
++        uint32_t row_bytes = w * 4u;
++        uint32_t pix_fmt = 0x42475241u;  // 'BGRA'
++        memcpy(struct_out.data() + 0x00, &va, 8);
++        memcpy(struct_out.data() + 0x20, &row_bytes, 4);
++        memcpy(struct_out.data() + 0x24, &w, 4);
++        memcpy(struct_out.data() + 0x28, &h, 4);
++        memcpy(struct_out.data() + 0x2c, &pix_fmt, 4);
++        return 0;
++      }
++      if ((type == 0 || type == 0x20) && selector == 0x0a) {
++        // IOAccelFlushSurfaceOnFramebuffers -> notify shared VRAM scanout.
++        iokit::x86_fb_notify();
++      }
 +      if (type == 5 && selector == 9 /* set_client_name */) return 0;
 +      if (type == 5 && selector == 2 /* get_config */ && struct_out_max > 0) {
 +        struct_out.assign(static_cast<size_t>(struct_out_max), 0);
@@ -881,7 +911,7 @@ index c6790a9..0f8512f 100644
 +          memcpy(struct_out.data() + kIOGPUConfigSharedMemory, &g_record.region_size, 8);
 +        return 0;
 +      }
-+      if ((type == 0 || type == 2) && !out.empty()) {
++      if ((type == 0 || type == 2 || type == 0x20) && !out.empty()) {
 +        // IOAccelCreateAccelID / IOAccelSurfaceControl -> return non-zero monotonic ID.
 +        static std::atomic<uint64_t> next_accel_id{1};
 +        out[0] = next_accel_id.fetch_add(1, std::memory_order_relaxed);
@@ -1069,10 +1099,10 @@ index d060cb2..94cc845 100644
  }
  
 diff --git a/kernel/iokit.cpp b/kernel/iokit.cpp
-index e7631a0..6b202e2 100644
+index e7631a0..7445c91 100644
 --- a/kernel/iokit.cpp
 +++ b/kernel/iokit.cpp
-@@ -77,9 +77,76 @@ namespace {
+@@ -77,9 +77,71 @@ namespace {
  std::atomic<bool>* g_panel_on;
  }
  
@@ -1106,13 +1136,8 @@ index e7631a0..6b202e2 100644
 +    const uint64_t fb_bytes = std::max<uint64_t>(
 +        32ull * 1024 * 1024,
 +        ((uint64_t)w * (uint64_t)h * 4ull + 0xfff) & ~0xfffull);
-+    int fd = memfd_create("ghostmac_fb", 0);
++    int fd = open("/tmp/ghostmac_fb.bin", O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0666);
 +    if (fd >= 0 && ftruncate(fd, static_cast<off_t>(fb_bytes)) == 0) {
-+      int high = fcntl(fd, F_DUPFD, 900);
-+      if (high >= 0) {
-+        close(fd);
-+        fd = high;
-+      }
 +      void* p = mmap(nullptr, fb_bytes, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
 +      if (p != MAP_FAILED) {
 +        g_x86_fb_fd = fd;
@@ -1149,7 +1174,7 @@ index e7631a0..6b202e2 100644
  }
  
  namespace {
-@@ -823,12 +890,56 @@ void add_virtual_services() {
+@@ -823,12 +885,56 @@ void add_virtual_services() {
                    {"IOGLESBundleName", str("AppleMetalGLRenderer")},
                    {"IOGLESMetalBundleName", str("AppleMetalGLRenderer")},
                    {"IOGLESDefaultUseMetal", flag(true)}};
@@ -1207,7 +1232,7 @@ index e7631a0..6b202e2 100644
  }
  
  bool conforms(const Node& n, const std::string& cls);
-@@ -1155,8 +1266,8 @@ void sync_display_timing() {
+@@ -1155,8 +1261,8 @@ void sync_display_timing() {
        set_prop(n.props, "IOFBTransform", make_num(w > h ? 0 : 3, 32));
        if (Value* da = find_mut(n.props, "DisplayAttributes")) {
          if (Value* pa = find_mut(*da, "ProductAttributes")) {
@@ -1218,7 +1243,7 @@ index e7631a0..6b202e2 100644
            set_prop(*pa, "MaxHorizontalImageSize", make_num(w_cm, 32));
            set_prop(*pa, "MaxVerticalImageSize", make_num(h_cm, 32));
          }
-@@ -1415,21 +1526,119 @@ void load() {
+@@ -1415,21 +1521,119 @@ void load() {
    path::resolve("/System/Library/Caches/idroid/registry.bin", true, hp);
    int fd = open(hp, O_RDONLY | O_CLOEXEC);
    if (fd < 0) {
@@ -1352,7 +1377,7 @@ index e7631a0..6b202e2 100644
    // MobileGestalt reads the backing scale from IODeviceTree:/chosen (fwprep/registry.go).
    if (identity::display_scale() != 3) {
      for (auto& n : g_nodes) {
-@@ -4844,13 +5053,39 @@ int32_t button_method(Connection& cn, uint32_t selector, const std::vector<uint6
+@@ -4844,13 +5048,43 @@ int32_t button_method(Connection& cn, uint32_t selector, const std::vector<uint6
    }
  }
  
@@ -1363,17 +1388,21 @@ index e7631a0..6b202e2 100644
 +
 +uint64_t x86_fb_ensure_vram() {
 +  if (g_x86_fb_guest_va) return g_x86_fb_guest_va;
-+  if (g_x86_fb_fd >= 0 && g_x86_fb_bytes > 0) {
-+    uint64_t va = vm::allocate(g_x86_fb_bytes);
-+    if (va && mmap(reinterpret_cast<void*>(va), g_x86_fb_bytes, PROT_READ | PROT_WRITE,
-+                   MAP_SHARED | MAP_FIXED, g_x86_fb_fd, 0) != MAP_FAILED) {
-+      g_x86_fb_guest_va = va;
-+      return va;
-+    }
-+  }
-+  const uint64_t fb_bytes = std::max<uint64_t>(
++  const uint64_t fb_bytes = g_x86_fb_bytes ? g_x86_fb_bytes : std::max<uint64_t>(
 +      32ull * 1024 * 1024,
 +      ((uint64_t)kPanelWidth * (uint64_t)kPanelHeight * 4ull + 0xfff) & ~0xfffull);
++  int fd = open("/tmp/ghostmac_fb.bin", O_RDWR | O_CLOEXEC);
++  if (fd >= 0) {
++    uint64_t va = vm::allocate(fb_bytes);
++    if (va && mmap(reinterpret_cast<void*>(va), fb_bytes, PROT_READ | PROT_WRITE,
++                   MAP_SHARED | MAP_FIXED, fd, 0) != MAP_FAILED) {
++      close(fd);
++      g_x86_fb_guest_va = va;
++      g_x86_fb_bytes = fb_bytes;
++      return va;
++    }
++    close(fd);
++  }
 +  if (vm::map_anon(&g_x86_fb_guest_va, fb_bytes, 0, 1, PROT_READ | PROT_WRITE) != 0)
 +    return 0;
 +  g_x86_fb_bytes = fb_bytes;
@@ -1393,7 +1422,7 @@ index e7631a0..6b202e2 100644
  }
  
  // The layout properties of an IOSurface creation dictionary.
-@@ -5364,6 +5599,35 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
+@@ -5364,6 +5598,35 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
          out.u64(kFrameInfoQueueBytes);
          return true;
        }
@@ -1429,7 +1458,7 @@ index e7631a0..6b202e2 100644
        if (mtype != 0) {
          out.ret = kIOReturnUnsupported;
          return true;
-@@ -5854,6 +6118,116 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
+@@ -5854,6 +6117,116 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
            }
          }
        } else if (cls == "IOMobileFramebufferShim") {
@@ -1546,7 +1575,7 @@ index e7631a0..6b202e2 100644
          // The panel geometry (CLI --panel override or identity::get()). Everything else answers
          // success with zeros.
          if (selector == 8 && scalar_out >= 2) {  // GetDisplaySize
-@@ -5865,6 +6239,10 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
+@@ -5865,6 +6238,10 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
            const uint32_t ppi = kPanelPpi ? kPanelPpi : 227;
            float area_in[2] = {static_cast<float>(kPanelHeight) / ppi,
                                static_cast<float>(kPanelWidth) / ppi};
@@ -1557,7 +1586,7 @@ index e7631a0..6b202e2 100644
            memcpy(obytes.data(), area_in, 8);
          } else if (selector == 12 && !scalars.empty()) {  // RequestPowerChange(on)
            const bool on = scalars[0] != 0;
-@@ -6022,6 +6400,7 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
+@@ -6022,6 +6399,7 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
              swap_end(std::move(swap));
            }
          }
@@ -1565,7 +1594,7 @@ index e7631a0..6b202e2 100644
        } else if (conforms(g_nodes[cn.node], "AppleSMC")) {
          // AppleSMCClient: 0 open, 1 close, 2 a command in libSMC's parameter block (0xa8
          // bytes: the command at 0x2a, its index at 0x2c, the SMC's result at 0x28). An SMC
-@@ -6126,6 +6505,16 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
+@@ -6126,6 +6504,16 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
            obytes.assign(resp.begin(), resp.end());
            inband_out = static_cast<uint32_t>(resp.size());
          }
@@ -1582,11 +1611,85 @@ index e7631a0..6b202e2 100644
        } else if (cls == "IOPMrootDomain" && selector == 17 && scalar_out >= 1) {
          // kPMRequestIdleSleepRevert -> bool (1 = awake / revert succeeded).
          // powerd calls this in IOPMAssertionDeclareSystemActivityWithProperties;
+@@ -6335,4 +6723,30 @@ void init() {
+   g_latest_compass_motion = shm::make<LatestCompassMotion>();
+ }
+ 
++#if defined(__x86_64__)
++uint64_t x86_fb_vram_va() { return x86_fb_ensure_vram(); }
++
++void x86_fb_notify() { hostlink::changed(); }
++
++void x86_fb_present(const uint8_t* src, uint32_t width, uint32_t height, uint64_t bytes_per_row) {
++  if (!src || !width || !height || !bytes_per_row) return;
++  uint64_t dst_va = x86_fb_ensure_vram();
++  if (!dst_va) return;
++  uint8_t* dst = reinterpret_cast<uint8_t*>(dst_va);
++  const uint32_t copy_w = std::min(width, kPanelWidth);
++  const uint32_t copy_h = std::min(height, kPanelHeight);
++  const size_t dst_stride = static_cast<size_t>(kPanelWidth) * 4u;
++  const size_t row_bytes = static_cast<size_t>(copy_w) * 4u;
++  if (bytes_per_row == dst_stride && copy_w == kPanelWidth) {
++    memcpy(dst, src, static_cast<size_t>(copy_h) * dst_stride);
++  } else {
++    for (uint32_t y = 0; y < copy_h; ++y) {
++      memcpy(dst + static_cast<size_t>(y) * dst_stride,
++             src + static_cast<size_t>(y) * bytes_per_row, row_bytes);
++    }
++  }
++  hostlink::changed();
++}
++#endif
++
+ }  // namespace idroid::iokit
+diff --git a/kernel/iokit.h b/kernel/iokit.h
+index 1239a7c..6dec745 100644
+--- a/kernel/iokit.h
++++ b/kernel/iokit.h
+@@ -55,4 +55,13 @@ void init_panel_power();
+ // reported by IOKit. Empty or null keeps the registry's default.
+ void set_serial(const char* serial);
+ 
++#if defined(__x86_64__)
++// Guest VA of the shared memfd VRAM (allocated lazily per process).
++uint64_t x86_fb_vram_va();
++// Copy a rendered x86_64 guest frame (e.g. from Catalina WindowServer's IOSurface or
++// IOAccelSurface backing) into the shared memfd VRAM and notify the hostlink panel stream.
++void x86_fb_present(const uint8_t* src, uint32_t width, uint32_t height, uint64_t bytes_per_row);
++void x86_fb_notify();
++#endif
++
+ }  // namespace idroid::iokit
 diff --git a/kernel/iosurface.cpp b/kernel/iosurface.cpp
-index 635a48f..296fc99 100644
+index 635a48f..931b0e5 100644
 --- a/kernel/iosurface.cpp
 +++ b/kernel/iosurface.cpp
-@@ -675,7 +675,7 @@ bool attach(uint32_t id, uint64_t alloc_size, bool create, Local* out, bool in_r
+@@ -20,6 +20,7 @@
+ #include <vector>
+ 
+ #include "gpu.h"
++#include "iokit.h"
+ #include "ipc.h"
+ #include "log.h"
+ #include "memobj.h"
+@@ -43,9 +44,16 @@ constexpr uint64_t kState2 = 0x2000;        // the second shared block (timestam
+ 
+ // State every client reads through the pointer at reply + 8 (offsets from
+ // IOSurface.framework's accessors).
++#if defined(__x86_64__)
++// macOS 10.15 Catalina IOSurfaceSharedState offsets.
++constexpr uint64_t kStRegistryId = 0x0, kStSeed = 0xc, kStUseCount = 0x14,
++                   kStAttachSeed = 0x18, kStAttachSize = 0x20, kStDisplayable = 0x25,
++                   kStBulk = 0x2c;
++#else
+ constexpr uint64_t kStRegistryId = 0x0, kStSeed = 0xc, kStUseCount = 0x18,
+                    kStAttachSeed = 0x20, kStAttachSize = 0x28, kStDisplayable = 0x2d,
+                    kStBulk = 0x34;  // the bulk attachments: kBulkAttachments bytes
++#endif
+ // ikernel's own word at the state page's end, which no client reads: nonzero once the GPU was
+ // asked to work on the surface in place, so its CPU locks go to the GPU's host.
+ constexpr uint64_t kStOnGpu = kStatePage - 8;
+@@ -675,7 +683,7 @@ bool attach(uint32_t id, uint64_t alloc_size, bool create, Local* out, bool in_r
    }
    uint64_t addr = vm::allocate(len, vm::kHeapRangeLo, vm::kPage, /*heap=*/true);
    void* r = addr ? mmap(reinterpret_cast<void*>(addr), len, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, fd,
@@ -1595,7 +1698,68 @@ index 635a48f..296fc99 100644
                   : MAP_FAILED;
    if (!in_ram) close(fd);  // (the surface RAM's file is the process's, kept)
    if (r == MAP_FAILED) {
-@@ -841,7 +841,8 @@ void* map_state_page(uint32_t id, bool in_ram, uint64_t ram_at) {
+@@ -765,9 +773,50 @@ void drop_global(uint32_t id) {
+     if (s.used && s.dying && s.id == id) s.used = false;
+ }
+ 
+-// The create/lookup reply ("lock result"): 0x88 bytes, then one 0x98-byte record per
+-// plane (at least one).
++// The create/lookup reply ("lock result").
+ void reply(const Props& p, uint32_t id, const Local& l, std::vector<uint8_t>& out) {
++#if defined(__x86_64__)
++  // macOS 10.15 Catalina IOSurfaceLockResult: 0x50-byte header + n * 0x6c-byte plane records
++  // (up to 32 planes -> 0x50 + 32 * 0x6c = 0xDD0 bytes).
++  uint32_t n = p.plane_count ? p.plane_count : 1;
++  if (n > 32) n = 32;
++  out.assign(0x50 + n * 0x6cull, 0);
++  uint8_t* b = out.data();
++  auto u64 = [&](size_t off, uint64_t v) { memcpy(b + off, &v, 8); };
++  auto u32 = [&](size_t off, uint32_t v) { memcpy(b + off, &v, 4); };
++  auto u16 = [&](size_t off, uint16_t v) { memcpy(b + off, &v, 2); };
++  u64(0x00, l.addr + kStatePage);
++  u64(0x08, l.addr);
++  u64(0x10, l.addr + kState2);
++  u32(0x18, id);
++  u32(0x1c, static_cast<uint32_t>(p.alloc_size));
++  u32(0x20, static_cast<uint32_t>(p.width));
++  u32(0x24, static_cast<uint32_t>(p.height));
++  u32(0x28, static_cast<uint32_t>(p.bytes_per_row));
++  u32(0x2c, static_cast<uint32_t>(p.offset));
++  u32(0x30, p.pixel_format);
++  u32(0x38, p.plane_count);
++  u16(0x40, p.bytes_per_element);
++  b[0x42] = p.element_width;
++  b[0x43] = p.element_height;
++  u32(0x44, p.cache_mode);
++  u64(0x48, 0x100001000ull + id);
++  for (uint32_t i = 0; i < n; ++i) {
++    if (!p.plane_count) break;
++    size_t o = 0x50 + i * 0x6cull;
++    const Plane& pl = p.planes[i];
++    u32(o + 0x00, static_cast<uint32_t>(pl.width));
++    u32(o + 0x04, static_cast<uint32_t>(pl.height));
++    u32(o + 0x08, static_cast<uint32_t>(pl.base));
++    u32(o + 0x0c, static_cast<uint32_t>(pl.offset));
++    u32(o + 0x10, static_cast<uint32_t>(pl.bytes_per_row));
++    u32(o + 0x14, static_cast<uint32_t>(pl.size));
++    u16(o + 0x18, pl.bytes_per_element);
++    b[o + 0x1a] = pl.element_width;
++    b[o + 0x1b] = pl.element_height;
++  }
++#else
++  // macOS 27+ lock result: 0x88 bytes, then one 0x98-byte record per plane (at least one).
+   uint32_t n = p.plane_count ? p.plane_count : 1;
+   out.assign(0x88 + n * 0x98ull, 0);
+   uint8_t* b = out.data();
+@@ -809,6 +858,7 @@ void reply(const Props& p, uint32_t id, const Local& l, std::vector<uint8_t>& ou
+     b[o + 0x32] = pl.element_width;
+     b[o + 0x33] = pl.element_height;
+   }
++#endif
+ }
+ 
+ std::atomic<uint32_t>* word(uint64_t base, uint64_t off) {
+@@ -841,7 +891,8 @@ void* map_state_page(uint32_t id, bool in_ram, uint64_t ram_at) {
        return nullptr;
      }
    }
@@ -1605,6 +1769,147 @@ index 635a48f..296fc99 100644
    if (!in_ram) close(fd);
    return p == MAP_FAILED ? nullptr : p;
  }
+@@ -1269,6 +1320,63 @@ int32_t method(uint32_t selector, const std::vector<uint64_t>& in, const std::st
+            (unsigned long long)p.alloc_size, (unsigned long long)l.addr);
+       return 0;
+     }
++    case 1: {  // release(id)
++      if (in.empty()) return kIOReturnBadArgument;
++      const uint32_t id = static_cast<uint32_t>(in[0]);
++      if (detach(id)) drop_global(id);
++      return 0;
++    }
++    case 2: {  // lock(IOSurfaceLockArgs: u32 id, u32 options, u32 zero) -> lock result
++      if (struct_in.size() < 8) return kIOReturnBadArgument;
++      uint32_t id = 0, options = 0;
++      memcpy(&id, struct_in.data(), 4);
++      memcpy(&options, struct_in.data() + 4, 4);
++      Local l;
++      if (!local(id, &l)) return kIOReturnNotFound;
++      bool read_only = (options & 1) != 0;
++      if (word(l, kStOnGpu)->load(std::memory_order_relaxed)) gpu::surface_lock(id, read_only);
++      Props p{};
++      {
++        shm::Hold h(g->lock);
++        Surface* s = find(id);
++        if (!s) return kIOReturnNotFound;
++        p = s->p;
++      }
++      reply(p, id, l, struct_out);
++      return 0;
++    }
++    case 3: {  // unlock(IOSurfaceLockArgs: u32 id, u32 options, u32 zero) -> u32 seed
++      if (struct_in.size() < 8) return kIOReturnBadArgument;
++      uint32_t id = 0, options = 0;
++      memcpy(&id, struct_in.data(), 4);
++      memcpy(&options, struct_in.data() + 4, 4);
++      Local l;
++      if (!local(id, &l)) return kIOReturnNotFound;
++      bool read_only = (options & 1) != 0;
++      uint32_t seed = (!read_only) ? word(l, kStSeed)->fetch_add(1) + 1 : word(l, kStSeed)->load();
++#if defined(__x86_64__)
++      if (!read_only) {
++        Props p{};
++        bool found = false;
++        {
++          shm::Hold h(g->lock);
++          if (Surface* s = find(id)) {
++            p = s->p;
++            found = true;
++          }
++        }
++        if (found && p.width == iokit::g_panel_width && p.height == iokit::g_panel_height &&
++            p.bytes_per_row >= static_cast<uint64_t>(p.width) * 4u) {
++          const uint8_t* pixels = reinterpret_cast<const uint8_t*>(l.addr + kStatePage + p.offset);
++          iokit::x86_fb_present(pixels, static_cast<uint32_t>(p.width),
++                                static_cast<uint32_t>(p.height), p.bytes_per_row);
++        }
++      }
++#endif
++      struct_out.resize(4);
++      memcpy(struct_out.data(), &seed, 4);
++      return 0;
++    }
+     case 4:  // lookup(id) -> lock result
+       if (in.empty()) return kIOReturnBadArgument;
+       return lookup(static_cast<uint32_t>(in[0]), struct_out);
+@@ -1440,6 +1548,16 @@ uint64_t trap(uint32_t index, const uint64_t* p) {
+     case 0: case 1: {  // increment / decrement the global use count (id, category)
+       Local l;
+       if (!local(id, &l)) return static_cast<uint32_t>(kIOReturnNotFound);
++#if defined(__x86_64__)
++      auto* n = reinterpret_cast<std::atomic<uint32_t>*>(l.addr + kStUseCount);
++      if (index == 0) {
++        n->fetch_add(1);
++      } else {
++        uint32_t cur = n->load(std::memory_order_acquire);
++        while (cur != 0 && !n->compare_exchange_weak(cur, cur - 1, std::memory_order_acq_rel,
++                                                     std::memory_order_acquire)) {}
++      }
++#else
+       auto* n = reinterpret_cast<std::atomic<uint64_t>*>(l.addr + kStUseCount);
+       if (index == 0) {
+         n->fetch_add(1);
+@@ -1448,6 +1566,7 @@ uint64_t trap(uint32_t index, const uint64_t* p) {
+         while (cur != 0 && !n->compare_exchange_weak(cur, cur - 1, std::memory_order_acq_rel,
+                                                      std::memory_order_acquire)) {}
+       }
++#endif
+       return 0;
+     }
+     case 2: case 3: {  // lock / unlock (id, options, seed*): writers change the seed
+diff --git a/kernel/ipc.cpp b/kernel/ipc.cpp
+index 9fa9bd3..3ca62de 100644
+--- a/kernel/ipc.cpp
++++ b/kernel/ipc.cpp
+@@ -1774,10 +1774,12 @@ void finish_copyout_msg(Msg* m, const CopyoutMeta& meta, uint8_t* out, uint64_t
+     }
+   }
+   if (m->body_len) memcpy(p, m->body, m->body_len);
++  const uint32_t aligned = (meta.size + 3u) & ~3u;
++  if (aligned > meta.size) memset(out + meta.size, 0, aligned - meta.size);
+   uint8_t tr[68];
+   uint32_t tsize = trailer_size(options);
+   fill_trailer(tr, m, tsize, meta.seqno, meta.context);
+-  memcpy(out + meta.size, tr, tsize);
++  memcpy(out + aligned, tr, tsize);
+   if (log_on(Log::kTrap)) {
+     char hex[3 * 96 + 1] = {};
+     uint32_t nshow = meta.size < 96 ? meta.size : 96;
+@@ -1876,7 +1878,8 @@ uint64_t receive(uint32_t name, uint64_t options, uint8_t* buf, uint32_t cap, in
+         Port& p = g->ports[id];
+         Msg* m = p.head;
+         const uint32_t msg_bytes = msg_size(m);
+-        const uint32_t need = msg_bytes + trailer_size(options);
++        const uint32_t aligned_msg = (msg_bytes + 3u) & ~3u;
++        const uint32_t need = aligned_msg + trailer_size(options);
+         if (out_member) {
+           uint32_t idx = rev(g_task)[id];
+           *out_member = idx ? name_of(idx) : name;
+@@ -4184,7 +4187,8 @@ uint64_t mach_msg(trap::Ctx& c, const MsgArgs& a) {
+   if (a.options & 2) {
+     int64_t timeout = (a.options & 0x100) ? static_cast<int64_t>(a.timeout_ms) : -1;
+     uint32_t out_size = 0;
+-    return receive(a.rcv_name, a.options, reinterpret_cast<uint8_t*>(a.buf), a.rcv_size, timeout, &out_size);
++    const uint64_t dst = a.rcv_buf ? a.rcv_buf : a.buf;
++    return receive(a.rcv_name, a.options, reinterpret_cast<uint8_t*>(dst), a.rcv_size, timeout, &out_size);
+   }
+   return MACH_MSG_SUCCESS;
+ }
+diff --git a/kernel/ipc.h b/kernel/ipc.h
+index fad2af7..132644a 100644
+--- a/kernel/ipc.h
++++ b/kernel/ipc.h
+@@ -228,7 +228,8 @@ int port_send_waiters(int task, uint32_t name);
+ struct MsgArgs {
+   uint64_t options;  // mach_msg_option64_t
+   uint32_t bits, send_size, remote, local, voucher, id;
+-  uint64_t buf;       // user message buffer (send data and receive area)
++  uint64_t buf;       // user message buffer (send data, and receive area if rcv_buf == 0)
++  uint64_t rcv_buf;   // separate receive buffer for mach_msg_overwrite_trap (0 => use buf)
+   uint32_t rcv_size;
+   uint32_t rcv_name;
+   uint64_t timeout_ms;
 diff --git a/kernel/isa_compat.cpp b/kernel/isa_compat.cpp
 index b1ba354..5cdac0e 100644
 --- a/kernel/isa_compat.cpp
@@ -1826,6 +2131,18 @@ index 5b8255d..551ab2e 100644
              }
            }
            mprotect(r, mapped, prot);
+diff --git a/kernel/mach.cpp b/kernel/mach.cpp
+index 4d89903..1368a34 100644
+--- a/kernel/mach.cpp
++++ b/kernel/mach.cpp
+@@ -264,6 +264,7 @@ uint64_t mach(Ctx& c, int n, const uint64_t* a) {
+       m.voucher = get<uint32_t>(a[0] + 16);
+       m.id = get<uint32_t>(a[0] + 20);
+       m.buf = a[0];
++      m.rcv_buf = (n == M_mach_msg_overwrite_trap && a[7]) ? a[7] : a[0];
+       m.rcv_size = static_cast<uint32_t>(a[3]);
+       m.rcv_name = static_cast<uint32_t>(a[4]);
+       m.timeout_ms = static_cast<uint32_t>(a[5]);
 diff --git a/kernel/macho.h b/kernel/macho.h
 index 287c710..ec85388 100644
 --- a/kernel/macho.h
@@ -1847,6 +2164,61 @@ index 287c710..ec85388 100644
  
  // sizeof(mach_header_64) and sizeof(load_command).
  inline constexpr uint32_t kHeaderSize = 32;
+diff --git a/kernel/memobj.cpp b/kernel/memobj.cpp
+index 5c8dbef..42b49dc 100644
+--- a/kernel/memobj.cpp
++++ b/kernel/memobj.cpp
+@@ -2611,6 +2611,42 @@ bool share_range(uint64_t start, uint64_t len, uint64_t dst, const MapInfo* firs
+       return false;
+     }
+     const uint64_t n = (mi.hi < start + len ? mi.hi : start + len) - p;
++#if defined(__x86_64__)
++    // Apple Linux Rosetta 2 does not support mremap(old_size=0) (kills process with SIGTRAP).
++    // Create or reopen the shared backing file and mmap(MAP_SHARED | MAP_FIXED) at dst instead.
++    const uint64_t dst_p = dst + (p - start);
++    if (!mi.shared) {
++      const bool anonymous = mi.path[0] == 0 || mi.path[0] == '[';
++      if (!anonymous || (mi.prot & PROT_EXEC)) return false;
++      int idx = 0;
++      int fd = new_backing(n, &idx, /*immutable=*/false, Ledger::kNone, /*reserved=*/true);
++      if (fd < 0) return false;
++      bool ok = vm::make_shareable(p, n, mi.prot, fd);
++      if (ok) {
++        on_unmap(dst_p, n);
++        ok = mmap(reinterpret_cast<void*>(dst_p), n, mi.prot, MAP_SHARED | MAP_FIXED, fd, 0) != MAP_FAILED;
++      }
++      close(fd);
++      if (!ok) {
++        shm::Hold h(g->lock);
++        free_entry(idx);
++        return false;
++      }
++      port_gone(idx);
++      bump_maps_gen();
++    } else {
++      if (mi.path[0] != '/') return false;
++      int fd = open(mi.path, (mi.prot & PROT_WRITE) ? O_RDWR : O_RDONLY);
++      if (fd < 0 && (mi.prot & PROT_WRITE)) fd = open(mi.path, O_RDONLY);
++      if (fd < 0) return false;
++      on_unmap(dst_p, n);
++      void* m = mmap(reinterpret_cast<void*>(dst_p), n, mi.prot, MAP_SHARED | MAP_FIXED, fd,
++                     static_cast<off_t>(mi.offset + (p - mi.lo)));
++      close(fd);
++      if (m == MAP_FAILED) return false;
++      bump_maps_gen();
++    }
++#else
+     if (!mi.shared) {
+       const bool anonymous = mi.path[0] == 0 || mi.path[0] == '[';
+       if (!anonymous || (mi.prot & PROT_EXEC)) return false;
+@@ -2618,6 +2654,7 @@ bool share_range(uint64_t start, uint64_t len, uint64_t dst, const MapInfo* firs
+       if (!make_exportable(p, n, mi.prot) && !vm::make_shareable(p, n, mi.prot)) return false;
+     }
+     if (!vm::share_at(p, n, dst + (p - start))) return false;
++#endif
+     p += n;
+   }
+   return true;
 diff --git a/kernel/mig.cpp b/kernel/mig.cpp
 index 968b0f5..f23ec2e 100644
 --- a/kernel/mig.cpp

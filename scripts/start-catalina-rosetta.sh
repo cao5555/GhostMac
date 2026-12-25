@@ -151,6 +151,48 @@ cp -r /mnt/host/rosetta_test/reims-graphics.bundle /mnt/root/Library/GPUBundles/
 chown -R 0:0 /mnt/root/Library/GPUBundles/reims-graphics.bundle
 chmod -R 755 /mnt/root/Library/GPUBundles/reims-graphics.bundle
 cp /mnt/host/rosetta_test/com.apple.WindowServer.plist /mnt/root/System/Library/LaunchDaemons/com.apple.WindowServer.plist
+# Remove hanging tccd in RAM overlay and make dirhelper on-demand with zero throttle so WindowServer never stalls at boot
+rm -f /mnt/root/System/Library/LaunchDaemons/com.apple.tccd.system.plist /mnt/root/System/Library/LaunchAgents/com.apple.tccd.plist
+cat << 'DHPLIST' > /mnt/root/System/Library/LaunchDaemons/com.apple.bsd.dirhelper.plist
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.apple.bsd.dirhelper</string>
+	<key>MachServices</key>
+	<dict>
+		<key>com.apple.bsd.dirhelper</key>
+		<true/>
+	</dict>
+	<key>ProcessType</key>
+	<string>Adaptive</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/usr/libexec/dirhelper</string>
+	</array>
+	<key>RunAtLoad</key>
+	<false/>
+	<key>ThrottleInterval</key>
+	<integer>0</integer>
+</dict>
+</plist>
+DHPLIST
+# Replace /private/etc/rc.install in the RAM overlay so launchprogresswindow & Language Chooser.app
+# launch cleanly without stalling on pmset / preheat.sh / mountrecursive / securityd
+cat << 'RC' > /mnt/root/private/etc/rc.install
+#!/bin/sh
+exec >/private/var/log/rc_trace.log 2>&1
+export DYLD_NO_FIX_PREBINDING=1
+sleep 2
+/System/Installation/CDIS/launchprogresswindow &
+touch /var/run/rc.install.done
+export OS_INSTALL=1
+exec "/System/Library/CoreServices/Language Chooser.app/Contents/MacOS/Language Chooser" \
+  "/System/Installation/CDIS/macOS Utilities.app/Contents/MacOS/macOS Utilities" \
+  -ExternalLog YES -NSDisabledCharacterPaletteMenuItem YES
+RC
+chmod 755 /mnt/root/private/etc/rc.install
 export GHOSTMAC_MODEL="$PROFILE_MODEL"
 export GHOSTMAC_CPU_BRAND="$PROFILE_CPU_BRAND"
 export GHOSTMAC_BOARD="$PROFILE_BOARD"
