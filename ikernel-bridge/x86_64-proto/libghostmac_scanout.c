@@ -3,10 +3,12 @@
 // DYLD_INSERT_LIBRARIES on load so child processes (e.g. bash in Terminal.app)
 // are unaffected.
 #include <dlfcn.h>
+#include <fcntl.h>
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdint.h>
 #include <stdlib.h>
+#include <sys/mman.h>
 #include <unistd.h>
 
 typedef uint32_t CGDirectDisplayID;
@@ -14,8 +16,49 @@ typedef struct { double x, y; } CGPoint;
 typedef struct { double width, height; } CGSize;
 typedef struct { CGPoint origin; CGSize size; } CGRect;
 
+struct GhostMacPtrShm {
+    _Atomic uint32_t seq;
+    uint32_t buttons;
+    float x;
+    float y;
+};
+
 static atomic_int g_tick_pending = 0;
 static int g_activated = 0;
+static double g_disp_w = 3072.0;
+static double g_disp_h = 1920.0;
+
+static void* pointer_thread(void* arg) {
+    void* cg = arg;
+    int (*fn_warp)(CGPoint) = dlsym(cg, "CGWarpMouseCursorPosition");
+    if (!fn_warp) return NULL;
+
+    struct GhostMacPtrShm* shm = NULL;
+    uint32_t last_seq = 0;
+    for (;;) {
+        if (!shm) {
+            int fd = open("/private/tmp/ghostmac_ptr.bin", O_RDONLY);
+            if (fd >= 0) {
+                void* p = mmap(NULL, 4096, PROT_READ, MAP_SHARED, fd, 0);
+                close(fd);
+                if (p != MAP_FAILED) {
+                    shm = (struct GhostMacPtrShm*)p;
+                    last_seq = 0;
+                }
+            }
+            if (!shm) { usleep(50000); continue; }
+        }
+        uint32_t cur = atomic_load_explicit(&shm->seq, memory_order_acquire);
+        if (cur != last_seq) {
+            last_seq = cur;
+            double x = shm->x < 0.0f ? 0.0 : (shm->x > 1.0f ? 1.0 : shm->x);
+            double y = shm->y < 0.0f ? 0.0 : (shm->y > 1.0f ? 1.0 : shm->y);
+            fn_warp((CGPoint){x * g_disp_w, y * g_disp_h});
+        }
+        usleep(2000);
+    }
+    return NULL;
+}
 
 static void tick_main_ui(void* ctx) {
     (void)ctx;
@@ -99,7 +142,12 @@ static void* scanout_thread(void* arg) {
     void (*fn_dispatch_async_f)(void*, void*, void(*)(void*)) = dlsym(RTLD_DEFAULT, "dispatch_async_f");
     void* main_q = dlsym(RTLD_DEFAULT, "_dispatch_main_q");
 
-    CGRect bounds = {{0.0, 0.0}, {(double)fn_w(d), (double)fn_h(d)}};
+    g_disp_w = (double)fn_w(d);
+    g_disp_h = (double)fn_h(d);
+    pthread_t pth;
+    if (pthread_create(&pth, NULL, pointer_thread, cg) == 0) pthread_detach(pth);
+
+    CGRect bounds = {{0.0, 0.0}, {g_disp_w, g_disp_h}};
     for (int iter = 0;; iter++) {
         if (fn_dispatch_async_f && main_q && (g_activated || (iter % 5) == 4)) {
             int expected = 0;
