@@ -23,6 +23,10 @@ echo "[start-ikernel-stack] Profile: $PROFILE_NAME ($PROFILE_MODEL / $PROFILE_CP
 
 mkdir -p "$ROOT_DIR/logs" "$ROOT_DIR/tmp"
 
+# Stop any leftover Catalina Rosetta bridge holding port 27042/19501 before starting ARM64 VM
+pkill -f "ghostmac_catalina_bridge" 2>/dev/null || true
+pkill -f "rosetta-vz-runner" 2>/dev/null || true
+
 # Constraint: warn if Ollama is running before starting the 8 GB guest
 if pgrep -x ollama >/dev/null 2>&1; then
   echo "[WARNING] Ollama is currently running. On a 16 GB Mac mini, consider stopping Ollama to keep 8 GB guest + host headroom comfortable."

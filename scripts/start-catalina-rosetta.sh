@@ -6,7 +6,7 @@ ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 PROFILE="$ROOT_DIR/profiles/mbp16-catalina-i9.toml"
 RAM_GB=4
 DISK_PATH="$ROOT_DIR/downloads/Catalina-10.15.7-BaseSystem.dmg"
-LAUNCH_APP="diskutil"
+LAUNCH_APP="terminal"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -24,9 +24,10 @@ echo "[start-catalina-rosetta] Identity: $PROFILE_MODEL / $PROFILE_CPU_BRAND / $
 mkdir -p "$ROOT_DIR/logs" "$ROOT_DIR/tmp" "$ROOT_DIR/tmp/rosetta_test" /tmp/catalina_full_mnt
 rm -f "$ROOT_DIR/tmp/catalina-vm-ip.txt"
 
-# Stop any prior Catalina Rosetta runner cleanly
+# Stop any prior Catalina Rosetta runner or conflicting ARM64 VM cleanly
 pkill -f "rosetta-vz-runner" 2>/dev/null || true
 pkill -f "ghostmac_catalina_bridge" 2>/dev/null || true
+pkill -f "ikernel-debian-arm64" 2>/dev/null || true
 
 # 1. Ensure native Apple Silicon Metal gpu-host is running
 export MACTOUCH_GPU_REGION_SHM="$ROOT_DIR/tmp/mactouch-gpu-region.bin"
