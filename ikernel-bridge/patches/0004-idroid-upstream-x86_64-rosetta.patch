@@ -1157,7 +1157,7 @@ index d060cb2..8993613 100644
  }
  
 diff --git a/kernel/iokit.cpp b/kernel/iokit.cpp
-index e7631a0..7b01147 100644
+index e7631a0..1114a47 100644
 --- a/kernel/iokit.cpp
 +++ b/kernel/iokit.cpp
 @@ -77,9 +77,92 @@ namespace {
@@ -1331,7 +1331,7 @@ index e7631a0..7b01147 100644
            set_prop(*pa, "MaxHorizontalImageSize", make_num(w_cm, 32));
            set_prop(*pa, "MaxVerticalImageSize", make_num(h_cm, 32));
          }
-@@ -1415,21 +1544,148 @@ void load() {
+@@ -1415,21 +1544,152 @@ void load() {
    path::resolve("/System/Library/Caches/idroid/registry.bin", true, hp);
    int fd = open(hp, O_RDONLY | O_CLOEXEC);
    if (fd < 0) {
@@ -1457,6 +1457,10 @@ index e7631a0..7b01147 100644
 +         {"DisplayIntegrated", mk_bool(true)},
 +         {"PrimaryUsagePage", mk_num(1, 32)},
 +         {"PrimaryUsage", mk_num(2, 32)},
++         {"HIDPointerButtonCount", mk_num(5, 32)},
++         {"HIDPointerResolution", mk_num(400u << 16, 32)},
++         {"HIDPointerAccelerationType", mk_str("HIDMouseAcceleration")},
++         {"SupportedHIDEventMask", mk_num((1u << 17) | (1u << 6), 32)},
 +         {"Transport", mk_str("Virtual")},
 +         {"Product", mk_str("GhostMac Pointer")},
 +         {"VendorID", mk_num(0x05ac, 32)},
@@ -1494,7 +1498,7 @@ index e7631a0..7b01147 100644
    // MobileGestalt reads the backing scale from IODeviceTree:/chosen (fwprep/registry.go).
    if (identity::display_scale() != 3) {
      for (auto& n : g_nodes) {
-@@ -3230,6 +3486,16 @@ struct HidKeyboardEventData {  // IOHIDKeyboardEventData, 32 bytes
+@@ -3230,6 +3490,16 @@ struct HidKeyboardEventData {  // IOHIDKeyboardEventData, 32 bytes
  };
  static_assert(sizeof(HidKeyboardEventData) == 32);
  
@@ -1511,7 +1515,7 @@ index e7631a0..7b01147 100644
  struct HidPointerEventData {  // IOHIDPointerEventData, 48 bytes
    uint32_t size, type, options;
    uint8_t depth, reserved[3];
-@@ -3237,6 +3503,8 @@ struct HidPointerEventData {  // IOHIDPointerEventData, 48 bytes
+@@ -3237,6 +3507,8 @@ struct HidPointerEventData {  // IOHIDPointerEventData, 48 bytes
    uint32_t button_mask, pad;
  };
  static_assert(sizeof(HidPointerEventData) == 48);
@@ -1520,7 +1524,7 @@ index e7631a0..7b01147 100644
  
  // IOHIDEventCreateButtonEvent serialized by IOHIDEventCreateData on macOS 26B131.
  struct HidButtonEventData {
-@@ -4147,8 +4415,8 @@ void pointer_event(HidService& d, uint32_t previous, uint32_t buttons, double x,
+@@ -4147,8 +4419,8 @@ void pointer_event(HidService& d, uint32_t previous, uint32_t buttons, double x,
    q.h.event_count = 1;
    q.e.size = sizeof q.e;
    q.e.type = 17;
@@ -1531,7 +1535,7 @@ index e7631a0..7b01147 100644
    q.e.button_mask = buttons;
    // IOHIDEventCreateRelativePointerEvent appends a type 2 child for each changed button.
    for (unsigned i = 0; i < std::size(q.children); ++i) {
-@@ -4409,9 +4677,9 @@ void pointer_from_host(HidService& d, double dx, double dy, uint64_t time_ns, bo
+@@ -4409,9 +4681,9 @@ void pointer_from_host(HidService& d, double dx, double dy, uint64_t time_ns, bo
    q.e.size = sizeof q.e;
    q.e.type = 17;  // kIOHIDEventTypePointer
    q.e.options = absolute ? kHidOptAbsolute : 0;
@@ -1544,7 +1548,7 @@ index e7631a0..7b01147 100644
    q.e.button_mask = button_mask;
    const uint32_t changed = d.pointer_buttons ^ button_mask;
    d.pointer_buttons = button_mask;
-@@ -4844,13 +5112,43 @@ int32_t button_method(Connection& cn, uint32_t selector, const std::vector<uint6
+@@ -4844,13 +5116,43 @@ int32_t button_method(Connection& cn, uint32_t selector, const std::vector<uint6
    }
  }
  
@@ -1589,7 +1593,7 @@ index e7631a0..7b01147 100644
  }
  
  // The layout properties of an IOSurface creation dictionary.
-@@ -5364,6 +5662,35 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
+@@ -5364,6 +5666,35 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
          out.u64(kFrameInfoQueueBytes);
          return true;
        }
@@ -1625,7 +1629,7 @@ index e7631a0..7b01147 100644
        if (mtype != 0) {
          out.ret = kIOReturnUnsupported;
          return true;
-@@ -5540,8 +5867,26 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
+@@ -5540,8 +5871,26 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
              g_button_reader = getpid();
            }
          }
@@ -1652,7 +1656,7 @@ index e7631a0..7b01147 100644
        }
        out.ports.push_back(ipc::kobject_port(Kobj::kIoConnect, opened));
        out.u32(0);  // result
-@@ -5854,6 +6199,116 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
+@@ -5854,6 +6203,116 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
            }
          }
        } else if (cls == "IOMobileFramebufferShim") {
@@ -1769,7 +1773,7 @@ index e7631a0..7b01147 100644
          // The panel geometry (CLI --panel override or identity::get()). Everything else answers
          // success with zeros.
          if (selector == 8 && scalar_out >= 2) {  // GetDisplaySize
-@@ -5865,6 +6320,10 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
+@@ -5865,6 +6324,10 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
            const uint32_t ppi = kPanelPpi ? kPanelPpi : 227;
            float area_in[2] = {static_cast<float>(kPanelHeight) / ppi,
                                static_cast<float>(kPanelWidth) / ppi};
@@ -1780,7 +1784,7 @@ index e7631a0..7b01147 100644
            memcpy(obytes.data(), area_in, 8);
          } else if (selector == 12 && !scalars.empty()) {  // RequestPowerChange(on)
            const bool on = scalars[0] != 0;
-@@ -6022,6 +6481,7 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
+@@ -6022,6 +6485,7 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
              swap_end(std::move(swap));
            }
          }
@@ -1788,7 +1792,7 @@ index e7631a0..7b01147 100644
        } else if (conforms(g_nodes[cn.node], "AppleSMC")) {
          // AppleSMCClient: 0 open, 1 close, 2 a command in libSMC's parameter block (0xa8
          // bytes: the command at 0x2a, its index at 0x2c, the SMC's result at 0x28). An SMC
-@@ -6126,6 +6586,16 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
+@@ -6126,6 +6590,16 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
            obytes.assign(resp.begin(), resp.end());
            inband_out = static_cast<uint32_t>(resp.size());
          }
@@ -1805,7 +1809,7 @@ index e7631a0..7b01147 100644
        } else if (cls == "IOPMrootDomain" && selector == 17 && scalar_out >= 1) {
          // kPMRequestIdleSleepRevert -> bool (1 = awake / revert succeeded).
          // powerd calls this in IOPMAssertionDeclareSystemActivityWithProperties;
-@@ -6335,4 +6805,30 @@ void init() {
+@@ -6335,4 +6809,30 @@ void init() {
    g_latest_compass_motion = shm::make<LatestCompassMotion>();
  }
  
