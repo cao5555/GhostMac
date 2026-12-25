@@ -222,6 +222,7 @@ cat << 'RC' > /mnt/root/private/etc/rc.install
 #!/bin/sh
 exec >/private/var/log/rc_trace.log 2>&1
 export DYLD_NO_FIX_PREBINDING=1
+export CI_ENABLE_CL_CPU=0
 export HOME=/var/root
 export OS_INSTALL=1
 sleep 4

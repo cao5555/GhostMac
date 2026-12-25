@@ -7,6 +7,7 @@
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <sys/mman.h>
 #include <unistd.h>
@@ -28,13 +29,146 @@ static int g_activated = 0;
 static double g_disp_w = 3072.0;
 static double g_disp_h = 1920.0;
 
+struct MouseDispatch {
+    uint32_t ev_type;  // 1=LDown, 2=LUp, 3=RDown, 4=RUp, 5=Move, 6=LDrag, 7=RDrag
+    double cg_x;
+    double cg_y;
+    int32_t ev_num;
+};
+
+static void* g_drag_win = NULL;
+static double g_drag_off_x = 0.0;
+static double g_drag_off_y = 0.0;
+
+static void dispatch_mouse_on_main(void* ctx) {
+    struct MouseDispatch* md = (struct MouseDispatch*)ctx;
+    if (!md) return;
+    void* (*fn_get_class)(const char*) = dlsym(RTLD_DEFAULT, "objc_getClass");
+    void* (*fn_sel)(const char*) = dlsym(RTLD_DEFAULT, "sel_registerName");
+    void* (*fn_msg0)(void*, void*) = dlsym(RTLD_DEFAULT, "objc_msgSend");
+    signed char (*fn_msg0_b)(void*, void*) = dlsym(RTLD_DEFAULT, "objc_msgSend");
+    long (*fn_msg0_l)(void*, void*) = dlsym(RTLD_DEFAULT, "objc_msgSend");
+    unsigned long (*fn_msg0_ul)(void*, void*) = dlsym(RTLD_DEFAULT, "objc_msgSend");
+    void* (*fn_msg1_idx)(void*, void*, unsigned long) = dlsym(RTLD_DEFAULT, "objc_msgSend");
+    CGRect (*fn_frame)(void*, void*) = (CGRect (*)(void*, void*))dlsym(RTLD_DEFAULT, "objc_msgSend_stret");
+    void (*fn_set_origin)(void*, void*, CGPoint) = (void (*)(void*, void*, CGPoint))dlsym(RTLD_DEFAULT, "objc_msgSend");
+    void* (*fn_mk_ev)(void*, void*, unsigned long, CGPoint, unsigned long, double, long, void*, long, long, float) = dlsym(RTLD_DEFAULT, "objc_msgSend");
+    void (*fn_post_ev)(void*, void*, void*, signed char) = dlsym(RTLD_DEFAULT, "objc_msgSend");
+
+    if (fn_get_class && fn_sel && fn_msg0 && fn_msg0_b && fn_msg0_l && fn_msg0_ul && fn_msg1_idx && fn_frame && fn_mk_ev && fn_post_ev) {
+        void* app_cls = fn_get_class("NSApplication");
+        void* ev_cls = fn_get_class("NSEvent");
+        void* app = app_cls ? fn_msg0(app_cls, fn_sel("sharedApplication")) : NULL;
+        void* wins = app ? fn_msg0(app, fn_sel("windows")) : NULL;
+        unsigned long n = wins ? fn_msg0_ul(wins, fn_sel("count")) : 0;
+        double scr_h = g_disp_h;
+        void* scr_cls = fn_get_class("NSScreen");
+        if (scr_cls) {
+            void* ms = fn_msg0(scr_cls, fn_sel("mainScreen"));
+            if (ms) {
+                CGRect sf = fn_frame(ms, fn_sel("frame"));
+                if (sf.size.height > 0.0) scr_h = sf.size.height;
+            }
+        }
+        double ns_x = md->cg_x;
+        double ns_y = scr_h - md->cg_y;
+
+        // Smooth native titlebar window dragging
+        if (g_drag_win) {
+            if (md->ev_type == 6 /* LeftMouseDragged */ && fn_set_origin) {
+                CGPoint np = {ns_x - g_drag_off_x, ns_y - g_drag_off_y};
+                fn_set_origin(g_drag_win, fn_sel("setFrameOrigin:"), np);
+                free(md);
+                return;
+            }
+            if (md->ev_type == 2 /* LeftMouseUp */) {
+                g_drag_win = NULL;
+                free(md);
+                return;
+            }
+        }
+
+        void* hit_win = NULL;
+        CGRect hit_frame = {{0, 0}, {0, 0}};
+        void* sel_vis = fn_sel("isVisible");
+        void* sel_idx = fn_sel("objectAtIndex:");
+        void* sel_frame = fn_sel("frame");
+        for (unsigned long i = n; i > 0; i--) {
+            void* w = fn_msg1_idx(wins, sel_idx, i - 1);
+            if (!w || !fn_msg0_b(w, sel_vis)) continue;
+            CGRect f = fn_frame(w, sel_frame);
+            if (ns_x >= f.origin.x && ns_x <= f.origin.x + f.size.width &&
+                ns_y >= f.origin.y && ns_y <= f.origin.y + f.size.height) {
+                hit_win = w;
+                hit_frame = f;
+                break;
+            }
+        }
+        if (hit_win && md->ev_type == 1 /* LeftMouseDown */) {
+            double lx = ns_x - hit_frame.origin.x;
+            double ly = ns_y - hit_frame.origin.y;
+            if (ly >= hit_frame.size.height - 24.0 && lx >= 70.0) {
+                g_drag_win = hit_win;
+                g_drag_off_x = lx;
+                g_drag_off_y = ly;
+                free(md);
+                return;
+            }
+        }
+        if (!hit_win && app) {
+            hit_win = fn_msg0(app, fn_sel("keyWindow"));
+            if (hit_win) hit_frame = fn_frame(hit_win, sel_frame);
+        }
+        if (hit_win && ev_cls) {
+            long wnum = fn_msg0_l(hit_win, fn_sel("windowNumber"));
+            CGPoint loc = {ns_x - hit_frame.origin.x, ns_y - hit_frame.origin.y};
+            double ts = 0.0;
+            void* pi_cls = fn_get_class("NSProcessInfo");
+            if (pi_cls) {
+                void* pi = fn_msg0(pi_cls, fn_sel("processInfo"));
+                double (*fn_uptime)(void*, void*) = (double (*)(void*, void*))dlsym(RTLD_DEFAULT, "objc_msgSend_fpret");
+                if (pi && fn_uptime) ts = fn_uptime(pi, fn_sel("systemUptime"));
+            }
+            float pressure = (md->ev_type == 1 || md->ev_type == 3 || md->ev_type == 6 || md->ev_type == 7) ? 1.0f : 0.0f;
+            long clicks = (md->ev_type == 1 || md->ev_type == 2 || md->ev_type == 3 || md->ev_type == 4) ? 1 : 0;
+            void* ev = fn_mk_ev(
+                ev_cls,
+                fn_sel("mouseEventWithType:location:modifierFlags:timestamp:windowNumber:context:eventNumber:clickCount:pressure:"),
+                (unsigned long)md->ev_type, loc, 0ul, ts, wnum, NULL, (long)md->ev_num, clicks, pressure);
+            if (ev) fn_post_ev(app, fn_sel("postEvent:atStart:"), ev, 0);
+        }
+    }
+    free(md);
+}
+
 static void* pointer_thread(void* arg) {
     void* cg = arg;
     int (*fn_warp)(CGPoint) = dlsym(cg, "CGWarpMouseCursorPosition");
+    int (*fn_assoc)(int) = dlsym(cg, "CGAssociateMouseAndMouseCursorPosition");
+    void (*fn_suppress)(void*, double) = dlsym(cg, "CGEventSourceSetLocalEventsSuppressionInterval");
+    void* (*fn_ev_src)(int32_t) = dlsym(cg, "CGEventSourceCreate");
+    void (*fn_dispatch_async_f)(void*, void*, void(*)(void*)) = dlsym(RTLD_DEFAULT, "dispatch_async_f");
+    void* main_q = dlsym(RTLD_DEFAULT, "_dispatch_main_q");
+    void* cf = dlopen("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation", RTLD_LAZY | RTLD_GLOBAL);
+    void (*fn_cf_rel)(void*) = cf ? dlsym(cf, "CFRelease") : NULL;
     if (!fn_warp) return NULL;
+    if (fn_suppress) {
+        fn_suppress(NULL, 0.0);
+        if (fn_ev_src) {
+            void* src = fn_ev_src(1);
+            if (src) {
+                fn_suppress(src, 0.0);
+                if (fn_cf_rel) fn_cf_rel(src);
+            }
+        }
+    }
+    if (fn_assoc) fn_assoc(1);
 
     struct GhostMacPtrShm* shm = NULL;
     uint32_t last_seq = 0;
+    uint32_t last_btns = 0;
+    int32_t ev_num = 1;
+    double last_x = -1.0, last_y = -1.0;
     for (;;) {
         if (!shm) {
             int fd = open("/private/tmp/ghostmac_ptr.bin", O_RDONLY);
@@ -51,9 +185,33 @@ static void* pointer_thread(void* arg) {
         uint32_t cur = atomic_load_explicit(&shm->seq, memory_order_acquire);
         if (cur != last_seq) {
             last_seq = cur;
+            uint32_t btns = shm->buttons;
             double x = shm->x < 0.0f ? 0.0 : (shm->x > 1.0f ? 1.0 : shm->x);
             double y = shm->y < 0.0f ? 0.0 : (shm->y > 1.0f ? 1.0 : shm->y);
-            fn_warp((CGPoint){x * g_disp_w, y * g_disp_h});
+            CGPoint pt = {x * g_disp_w, y * g_disp_h};
+            if (x != last_x || y != last_y) {
+                last_x = x; last_y = y;
+                fn_warp(pt);
+                if (fn_assoc) fn_assoc(1);
+            }
+            uint32_t ev_type = 5;  // NSEventTypeMouseMoved
+            if ((btns & 1) && !(last_btns & 1)) ev_type = 1;       // LeftMouseDown
+            else if (!(btns & 1) && (last_btns & 1)) ev_type = 2;  // LeftMouseUp
+            else if ((btns & 2) && !(last_btns & 2)) ev_type = 3;  // RightMouseDown
+            else if (!(btns & 2) && (last_btns & 2)) ev_type = 4;  // RightMouseUp
+            else if (btns & 1) ev_type = 6;                        // LeftMouseDragged
+            else if (btns & 2) ev_type = 7;                        // RightMouseDragged
+            last_btns = btns;
+            if (ev_type != 5 && fn_dispatch_async_f && main_q) {
+                struct MouseDispatch* md = (struct MouseDispatch*)malloc(sizeof(*md));
+                if (md) {
+                    md->ev_type = ev_type;
+                    md->cg_x = pt.x;
+                    md->cg_y = pt.y;
+                    md->ev_num = ev_num++;
+                    fn_dispatch_async_f(main_q, md, dispatch_mouse_on_main);
+                }
+            }
         }
         usleep(2000);
     }
