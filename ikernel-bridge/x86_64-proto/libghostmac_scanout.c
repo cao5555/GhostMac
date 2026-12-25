@@ -1,9 +1,10 @@
-// Minimal x86_64 macOS 10.15 Catalina in-process scanout pump for GhostMac.
+// Minimal x86_64 macOS 10.15 Catalina in-process scanout & UI pump for GhostMac.
 // Zero framework link dependencies (uses dlopen/dlsym at runtime) and clears
 // DYLD_INSERT_LIBRARIES on load so child processes (e.g. bash in Terminal.app)
 // are unaffected.
 #include <dlfcn.h>
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <unistd.h>
@@ -12,6 +13,52 @@ typedef uint32_t CGDirectDisplayID;
 typedef struct { double x, y; } CGPoint;
 typedef struct { double width, height; } CGSize;
 typedef struct { CGPoint origin; CGSize size; } CGRect;
+
+static atomic_int g_tick_pending = 0;
+static int g_activated = 0;
+
+static void tick_main_ui(void* ctx) {
+    (void)ctx;
+    void* (*fn_get_class)(const char*) = dlsym(RTLD_DEFAULT, "objc_getClass");
+    void* (*fn_sel)(const char*) = dlsym(RTLD_DEFAULT, "sel_registerName");
+    void* (*fn_msg0)(void*, void*) = dlsym(RTLD_DEFAULT, "objc_msgSend");
+    signed char (*fn_msg0_b)(void*, void*) = dlsym(RTLD_DEFAULT, "objc_msgSend");
+    void (*fn_msg1_bool)(void*, void*, signed char) = dlsym(RTLD_DEFAULT, "objc_msgSend");
+    void* (*fn_msg1_idx)(void*, void*, unsigned long) = dlsym(RTLD_DEFAULT, "objc_msgSend");
+    unsigned long (*fn_msg0_ul)(void*, void*) = dlsym(RTLD_DEFAULT, "objc_msgSend");
+    if (fn_get_class && fn_sel && fn_msg0 && fn_msg0_b && fn_msg1_bool && fn_msg1_idx && fn_msg0_ul) {
+        void* cls = fn_get_class("NSApplication");
+        void* app = cls ? fn_msg0(cls, fn_sel("sharedApplication")) : NULL;
+        void* wins = app ? fn_msg0(app, fn_sel("windows")) : NULL;
+        unsigned long n = wins ? fn_msg0_ul(wins, fn_sel("count")) : 0;
+        void* sel_vis = fn_sel("isVisible");
+        void* sel_disp = fn_sel("displayIfNeeded");
+        void* sel_idx = fn_sel("objectAtIndex:");
+        void* sel_fr = fn_sel("firstResponder");
+        void* sel_snd = fn_sel("setNeedsDisplay:");
+        void* sel_resp = fn_sel("respondsToSelector:");
+        signed char (*fn_resp)(void*, void*, void*) = dlsym(RTLD_DEFAULT, "objc_msgSend");
+        int has_visible = 0;
+        for (unsigned long i = 0; i < n; i++) {
+            void* w = fn_msg1_idx(wins, sel_idx, i);
+            if (w && fn_msg0_b(w, sel_vis)) {
+                has_visible = 1;
+                if (g_activated) {
+                    void* fr = fn_msg0(w, sel_fr);
+                    if (fr && fn_resp && fn_resp(fr, sel_resp, sel_snd)) {
+                        fn_msg1_bool(fr, sel_snd, 1);
+                    }
+                    fn_msg0(w, sel_disp);
+                }
+            }
+        }
+        if (has_visible && !g_activated) {
+            g_activated = 1;
+            fn_msg1_bool(app, fn_sel("activateIgnoringOtherApps:"), 1);
+        }
+    }
+    atomic_store(&g_tick_pending, 0);
+}
 
 static void* scanout_thread(void* arg) {
     (void)arg;
@@ -49,8 +96,17 @@ static void* scanout_thread(void* arg) {
         if (cid) fn_en(cid);
     }
 
+    void (*fn_dispatch_async_f)(void*, void*, void(*)(void*)) = dlsym(RTLD_DEFAULT, "dispatch_async_f");
+    void* main_q = dlsym(RTLD_DEFAULT, "_dispatch_main_q");
+
     CGRect bounds = {{0.0, 0.0}, {(double)fn_w(d), (double)fn_h(d)}};
-    for (;;) {
+    for (int iter = 0;; iter++) {
+        if (fn_dispatch_async_f && main_q && (g_activated || (iter % 5) == 4)) {
+            int expected = 0;
+            if (atomic_compare_exchange_strong(&g_tick_pending, &expected, 1)) {
+                fn_dispatch_async_f(main_q, NULL, tick_main_ui);
+            }
+        }
         void* img = fn_wlist(bounds, 1u /* kCGWindowListOptionOnScreenOnly */, 0u, 0u);
         if (!img && fn_disp_img) img = fn_disp_img(d);
         if (img) {
@@ -61,7 +117,7 @@ static void* scanout_thread(void* arg) {
             }
             fn_img_rel(img);
         }
-        usleep(200000);
+        usleep(120000);  // ~8 FPS live scanout & displayIfNeeded flush without starving Rosetta startup
     }
     return NULL;
 }

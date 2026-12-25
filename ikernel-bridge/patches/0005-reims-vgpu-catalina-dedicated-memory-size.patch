@@ -1,0 +1,54 @@
+diff --git a/guest/bundle/src/RgfxMetalDevice.mm b/guest/bundle/src/RgfxMetalDevice.mm
+index 385b6e2..4b17afb 100644
+--- a/guest/bundle/src/RgfxMetalDevice.mm
++++ b/guest/bundle/src/RgfxMetalDevice.mm
+@@ -1131,9 +1131,19 @@ @implementation RgfxMetalDevice {
+ 
+ RGFX_LOG_UNRECOGNIZED
+ 
++#ifdef RGFX_CATALINA_BASE
++- (void)_setAcceleratorService:(id)service { (void)service; }
++- (mach_port_t)acceleratorPort { return _acceleratorPort; }
++- (unsigned int)sharedMemorySize { return _region ? static_cast<unsigned int>(_region->size()) : 0; }
++#endif
++
+ - (instancetype)initWithAcceleratorPort:(mach_port_t)port
+ {
++#ifdef RGFX_CATALINA_BASE
++	self = [super init];
++#else
+ 	self = [super initWithAcceleratorPort:port];
++#endif
+ 	if (self == nil) {
+ 		// Apple's IOGPU base declined the accelerator: its own device calls (RgfxIOGPUReplies.hpp)
+ 		// failed in this process, or its sandbox refused them.
+@@ -1699,10 +1709,12 @@ - (void)rgfxRingDoorbell:(uint32_t)ringId
+ 	const io_connect_t conn = rgfxKextConn(&_link);
+ 	// At the context's doorbell page, where the kext mapped one: a store the host takes, waking
+ 	// its consumer of the ring, with no call into the kext (RgfxDoorbellPage.hpp).
++#ifndef RGFX_CATALINA_BASE
+ 	if (_doorbellPage != nullptr) {
+ 		rgfxDoorbellPageRing(_doorbellPage, ringId);
+ 		return;
+ 	}
++#endif
+ 	// Else through our accelerator user client: the kext writes `ringId` to RGFX_REG_DOORBELL in
+ 	// BAR 0.
+ 	uint64_t scalar = ringId;
+@@ -1893,6 +1905,16 @@ - (uint64_t)recommendedMaxWorkingSetSize
+ 	return _caps.size(kRgfxSizeRecommendedMaxWorkingSetSize);
+ }
+ 
++- (uint64_t)dedicatedMemorySize
++{
++	return [self hasUnifiedMemory] ? 0 : [self recommendedMaxWorkingSetSize];
++}
++
++- (uint64_t)sharedMemorySize
++{
++	return [self recommendedMaxWorkingSetSize];
++}
++
+ // The guest's own logical processor count, at either state of
+ // shouldMaximizeConcurrentCompilation (rgfxConcurrentCompilationTaskCount, RgfxCaps.hpp, which
+ // says why), never the host's.
