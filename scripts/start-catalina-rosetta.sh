@@ -6,12 +6,14 @@ ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 PROFILE="$ROOT_DIR/profiles/mbp16-catalina-i9.toml"
 RAM_GB=4
 DISK_PATH="$ROOT_DIR/downloads/Catalina-10.15.7-BaseSystem.dmg"
+LAUNCH_APP="diskutil"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --profile) PROFILE="$2"; shift 2 ;;
     --ram-gb) RAM_GB="$2"; shift 2 ;;
     --disk) [[ -n "$2" ]] && DISK_PATH="$2"; shift 2 ;;
+    --app) LAUNCH_APP="$2"; shift 2 ;;
     *) shift ;;
   esac
 done
@@ -116,14 +118,26 @@ else
   exit 1
 fi
 
-# 4a. Compile x86_64 in-process scanout helper dylib if missing or outdated
+# 4a. Compile zero-dep x86_64 in-process scanout helper dylib if missing or outdated
 SCANOUT_SRC="$ROOT_DIR/ikernel-bridge/x86_64-proto/libghostmac_scanout.c"
 SCANOUT_DYLIB="$ROOT_DIR/tmp/rosetta_test/libghostmac_scanout.dylib"
 if [ -f "$SCANOUT_SRC" ] && { [ ! -f "$SCANOUT_DYLIB" ] || [ "$SCANOUT_SRC" -nt "$SCANOUT_DYLIB" ]; }; then
   clang -arch x86_64 -mmacosx-version-min=10.15 -O2 -dynamiclib \
-    -framework CoreGraphics -framework CoreFoundation \
+    -install_name /usr/local/lib/libghostmac_scanout.dylib \
     "$SCANOUT_SRC" -o "$SCANOUT_DYLIB" 2>/dev/null || true
 fi
+
+case "$LAUNCH_APP" in
+  terminal)
+    RC_APP_CMD='exec "/System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal"'
+    ;;
+  language-chooser)
+    RC_APP_CMD='exec "/System/Library/CoreServices/Language Chooser.app/Contents/MacOS/Language Chooser" "/System/Installation/CDIS/macOS Utilities.app/Contents/MacOS/macOS Utilities" -ExternalLog YES -NSDisabledCharacterPaletteMenuItem YES'
+    ;;
+  diskutil|*)
+    RC_APP_CMD='exec "/System/Applications/Utilities/Disk Utility.app/Contents/MacOS/Disk Utility"'
+    ;;
+esac
 
 # 4. Write clean guest boot script (avoids serial shell quoting issues)
 cat << EOF > "$ROOT_DIR/tmp/rosetta_test/guest-boot-catalina.sh"
@@ -132,7 +146,9 @@ cat << EOF > "$ROOT_DIR/tmp/rosetta_test/guest-boot-catalina.sh"
 export PATH=/bin:/sbin:/usr/bin:/usr/sbin
 mount -t proc proc /proc 2>/dev/null
 mount -t sysfs sys /sys 2>/dev/null
-mkdir -p /tmp /dev /mnt/rosetta /mnt/catalina /tmp/ov_upper /tmp/ov_work /mnt/root /tmp/ik_s
+mkdir -p /tmp /dev /dev/pts /mnt/rosetta /mnt/catalina /tmp/ov_upper /tmp/ov_work /mnt/root /tmp/ik_s
+mount -t devpts devpts /dev/pts 2>/dev/null
+[ -e /dev/ptmx ] || mknod -m 666 /dev/ptmx c 5 2
 modprobe overlay 2>/dev/null
 modprobe virtio_net 2>/dev/null
 ip link set lo up
@@ -156,6 +172,9 @@ ln -sf /mnt/host/mactouch-gpu-region.bin /dev/mactouch_region
 ln -sf /mnt/host/mactouch-gpu-surface-ram.bin /dev/mactouch_surface
 mount -t overlay overlay -o lowerdir=/mnt/catalina,upperdir=/tmp/ov_upper,workdir=/tmp/ov_work /mnt/root
 mkdir -p /mnt/root/private/var/run /mnt/root/private/tmp /mnt/root/private/var/db /mnt/root/private/var/preferences /mnt/root/System/Library/Extensions /mnt/root/Library/GPUBundles /mnt/root/usr/local/lib
+# Mount dedicated tmpfs on /usr/local/lib so libghostmac_scanout.dylib has a distinct st_dev
+# and cannot collide with Catalina lowerdir inodes in Darwin dyld's (st_dev, st_ino) table.
+mount -t tmpfs tmpfs /mnt/root/usr/local/lib
 cp -r /mnt/host/rosetta_test/reims-graphics.bundle /mnt/root/Library/GPUBundles/reims-graphics.bundle
 chown -R 0:0 /mnt/root/Library/GPUBundles/reims-graphics.bundle
 chmod -R 755 /mnt/root/Library/GPUBundles/reims-graphics.bundle
@@ -206,10 +225,8 @@ export HOME=/var/root
 export OS_INSTALL=1
 sleep 4
 touch /var/run/rc.install.done
-DYLD_INSERT_LIBRARIES=/usr/local/lib/libghostmac_scanout.dylib \
-  exec "/System/Library/CoreServices/Language Chooser.app/Contents/MacOS/Language Chooser" \
-  "/System/Installation/CDIS/macOS Utilities.app/Contents/MacOS/macOS Utilities" \
-  -ExternalLog YES -NSDisabledCharacterPaletteMenuItem YES
+DYLD_INSERT_LIBRARIES=/usr/local/lib/libghostmac_scanout.dylib \\
+  $RC_APP_CMD
 RC
 chmod 755 /mnt/root/private/etc/rc.install
 export GHOSTMAC_MODEL="$PROFILE_MODEL"
