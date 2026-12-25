@@ -225,9 +225,11 @@ export HOME=/var/root
 export OS_INSTALL=1
 sleep 4
 touch /var/run/rc.install.done
+RC
+cat << RCAPP >> /mnt/root/private/etc/rc.install
 DYLD_INSERT_LIBRARIES=/usr/local/lib/libghostmac_scanout.dylib \\
   $RC_APP_CMD
-RC
+RCAPP
 chmod 755 /mnt/root/private/etc/rc.install
 export GHOSTMAC_MODEL="$PROFILE_MODEL"
 export GHOSTMAC_CPU_BRAND="$PROFILE_CPU_BRAND"
