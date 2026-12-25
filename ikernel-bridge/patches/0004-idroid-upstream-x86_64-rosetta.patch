@@ -1661,7 +1661,7 @@ index 1239a7c..6dec745 100644
 +
  }  // namespace idroid::iokit
 diff --git a/kernel/iosurface.cpp b/kernel/iosurface.cpp
-index 635a48f..931b0e5 100644
+index 635a48f..d19d30d 100644
 --- a/kernel/iosurface.cpp
 +++ b/kernel/iosurface.cpp
 @@ -20,6 +20,7 @@
@@ -1769,7 +1769,7 @@ index 635a48f..931b0e5 100644
    if (!in_ram) close(fd);
    return p == MAP_FAILED ? nullptr : p;
  }
-@@ -1269,6 +1320,63 @@ int32_t method(uint32_t selector, const std::vector<uint64_t>& in, const std::st
+@@ -1269,10 +1320,76 @@ int32_t method(uint32_t selector, const std::vector<uint64_t>& in, const std::st
             (unsigned long long)p.alloc_size, (unsigned long long)l.addr);
        return 0;
      }
@@ -1833,7 +1833,29 @@ index 635a48f..931b0e5 100644
      case 4:  // lookup(id) -> lock result
        if (in.empty()) return kIOReturnBadArgument;
        return lookup(static_cast<uint32_t>(in[0]), struct_out);
-@@ -1440,6 +1548,16 @@ uint64_t trap(uint32_t index, const uint64_t* p) {
+-    case 13: {  // limits: offset/row alignment masks, max bytes per row, width, height; version 1 at 0x22
++    case 13: {  // limits: offset/row alignment masks, max bytes per row, width, height
++#if defined(__x86_64__)
++      // Catalina 10.15 IOSurfaceLimits (24 bytes): 5x u32 + u16 flags + u16 version(1) at +0x16.
++      struct_out.assign(24, 0);
++      const uint32_t mask = gpu::surface_row_alignment() - 1;
++      uint32_t v[5] = {mask, mask, 16384u * 16u, 16384u, 16384u};
++      memcpy(struct_out.data(), v, sizeof v);
++      uint16_t one = 1;
++      memcpy(struct_out.data() + 0x16, &one, 2);
++#else
+       struct_out.assign(40, 0);
+       // The alignment masks of plane offsets and row strides, as layout() works them out: 64 bytes,
+       // or the GPU host's linear images' alignment where it is more (gpu::surface_row_alignment),
+@@ -1284,6 +1401,7 @@ int32_t method(uint32_t selector, const std::vector<uint64_t>& in, const std::st
+       memcpy(struct_out.data() + 8, v, sizeof v);
+       uint16_t one = 1;
+       memcpy(struct_out.data() + 0x22, &one, 2);
++#endif
+       return 0;
+     }
+     case 34: {  // lookup from a mach port(name) -> lock result
+@@ -1440,6 +1558,16 @@ uint64_t trap(uint32_t index, const uint64_t* p) {
      case 0: case 1: {  // increment / decrement the global use count (id, category)
        Local l;
        if (!local(id, &l)) return static_cast<uint32_t>(kIOReturnNotFound);
@@ -1850,7 +1872,7 @@ index 635a48f..931b0e5 100644
        auto* n = reinterpret_cast<std::atomic<uint64_t>*>(l.addr + kStUseCount);
        if (index == 0) {
          n->fetch_add(1);
-@@ -1448,6 +1566,7 @@ uint64_t trap(uint32_t index, const uint64_t* p) {
+@@ -1448,6 +1576,7 @@ uint64_t trap(uint32_t index, const uint64_t* p) {
          while (cur != 0 && !n->compare_exchange_weak(cur, cur - 1, std::memory_order_acq_rel,
                                                       std::memory_order_acquire)) {}
        }
@@ -1858,6 +1880,32 @@ index 635a48f..931b0e5 100644
        return 0;
      }
      case 2: case 3: {  // lock / unlock (id, options, seed*): writers change the seed
+@@ -1458,6 +1587,25 @@ uint64_t trap(uint32_t index, const uint64_t* p) {
+       // is given, and what a CPU writes under it the GPU reads at its next use.
+       if (index == 2 && word(l, kStOnGpu)->load(std::memory_order_relaxed)) gpu::surface_lock(id, read_only);
+       uint32_t seed = (index == 3 && !read_only) ? word(l, kStSeed)->fetch_add(1) + 1 : word(l, kStSeed)->load();
++#if defined(__x86_64__)
++      if (index == 3 && !read_only) {
++        Props props{};
++        bool found = false;
++        {
++          shm::Hold h(g->lock);
++          if (Surface* s = find(id)) {
++            props = s->p;
++            found = true;
++          }
++        }
++        if (found && props.width == iokit::g_panel_width && props.height == iokit::g_panel_height &&
++            props.bytes_per_row >= static_cast<uint64_t>(props.width) * 4u) {
++          const uint8_t* pixels = reinterpret_cast<const uint8_t*>(l.addr + kStatePage + props.offset);
++          iokit::x86_fb_present(pixels, static_cast<uint32_t>(props.width),
++                                static_cast<uint32_t>(props.height), props.bytes_per_row);
++        }
++      }
++#endif
+       if (p[2]) memcpy(reinterpret_cast<void*>(p[2]), &seed, 4);
+       return 0;
+     }
 diff --git a/kernel/ipc.cpp b/kernel/ipc.cpp
 index 9fa9bd3..3ca62de 100644
 --- a/kernel/ipc.cpp

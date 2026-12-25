@@ -116,6 +116,15 @@ else
   exit 1
 fi
 
+# 4a. Compile x86_64 in-process scanout helper dylib if missing or outdated
+SCANOUT_SRC="$ROOT_DIR/ikernel-bridge/x86_64-proto/libghostmac_scanout.c"
+SCANOUT_DYLIB="$ROOT_DIR/tmp/rosetta_test/libghostmac_scanout.dylib"
+if [ -f "$SCANOUT_SRC" ] && { [ ! -f "$SCANOUT_DYLIB" ] || [ "$SCANOUT_SRC" -nt "$SCANOUT_DYLIB" ]; }; then
+  clang -arch x86_64 -mmacosx-version-min=10.15 -O2 -dynamiclib \
+    -framework CoreGraphics -framework CoreFoundation \
+    "$SCANOUT_SRC" -o "$SCANOUT_DYLIB" 2>/dev/null || true
+fi
+
 # 4. Write clean guest boot script (avoids serial shell quoting issues)
 cat << EOF > "$ROOT_DIR/tmp/rosetta_test/guest-boot-catalina.sh"
 #!/bin/sh
@@ -146,13 +155,22 @@ mount -t virtiofs catalina /mnt/catalina
 ln -sf /mnt/host/mactouch-gpu-region.bin /dev/mactouch_region
 ln -sf /mnt/host/mactouch-gpu-surface-ram.bin /dev/mactouch_surface
 mount -t overlay overlay -o lowerdir=/mnt/catalina,upperdir=/tmp/ov_upper,workdir=/tmp/ov_work /mnt/root
-mkdir -p /mnt/root/private/var/run /mnt/root/private/tmp /mnt/root/private/var/db /mnt/root/private/var/preferences /mnt/root/System/Library/Extensions /mnt/root/Library/GPUBundles
+mkdir -p /mnt/root/private/var/run /mnt/root/private/tmp /mnt/root/private/var/db /mnt/root/private/var/preferences /mnt/root/System/Library/Extensions /mnt/root/Library/GPUBundles /mnt/root/usr/local/lib
 cp -r /mnt/host/rosetta_test/reims-graphics.bundle /mnt/root/Library/GPUBundles/reims-graphics.bundle
 chown -R 0:0 /mnt/root/Library/GPUBundles/reims-graphics.bundle
 chmod -R 755 /mnt/root/Library/GPUBundles/reims-graphics.bundle
+cp /mnt/host/rosetta_test/libghostmac_scanout.dylib /mnt/root/usr/local/lib/libghostmac_scanout.dylib 2>/dev/null || true
+chmod 755 /mnt/root/usr/local/lib/libghostmac_scanout.dylib 2>/dev/null || true
 cp /mnt/host/rosetta_test/com.apple.WindowServer.plist /mnt/root/System/Library/LaunchDaemons/com.apple.WindowServer.plist
-# Remove hanging tccd in RAM overlay and make dirhelper on-demand with zero throttle so WindowServer never stalls at boot
-rm -f /mnt/root/System/Library/LaunchDaemons/com.apple.tccd.system.plist /mnt/root/System/Library/LaunchAgents/com.apple.tccd.plist
+# Remove hanging tccd / fontd / crash-looping securityd / opaque InstallerProgress shield in RAM overlay
+# (CoreText falls back to local fonts, launchservicesd + lsd run cleanly without securityd crash loop)
+# and make dirhelper on-demand with zero throttle so WindowServer & AppKit never stall at boot
+rm -f /mnt/root/System/Library/LaunchDaemons/com.apple.tccd.system.plist \
+      /mnt/root/System/Library/LaunchAgents/com.apple.tccd.plist \
+      /mnt/root/System/Library/LaunchDaemons/com.apple.fontd.plist \
+      /mnt/root/System/Library/LaunchAgents/com.apple.fontd.useragent.plist \
+      /mnt/root/System/Library/LaunchDaemons/com.apple.securityd.plist \
+      /mnt/root/System/Library/LaunchDaemons/com.apple.InstallerProgress.plist
 cat << 'DHPLIST' > /mnt/root/System/Library/LaunchDaemons/com.apple.bsd.dirhelper.plist
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -184,11 +202,12 @@ cat << 'RC' > /mnt/root/private/etc/rc.install
 #!/bin/sh
 exec >/private/var/log/rc_trace.log 2>&1
 export DYLD_NO_FIX_PREBINDING=1
-sleep 2
-/System/Installation/CDIS/launchprogresswindow &
-touch /var/run/rc.install.done
+export HOME=/var/root
 export OS_INSTALL=1
-exec "/System/Library/CoreServices/Language Chooser.app/Contents/MacOS/Language Chooser" \
+sleep 4
+touch /var/run/rc.install.done
+DYLD_INSERT_LIBRARIES=/usr/local/lib/libghostmac_scanout.dylib \
+  exec "/System/Library/CoreServices/Language Chooser.app/Contents/MacOS/Language Chooser" \
   "/System/Installation/CDIS/macOS Utilities.app/Contents/MacOS/macOS Utilities" \
   -ExternalLog YES -NSDisabledCharacterPaletteMenuItem YES
 RC
