@@ -1,0 +1,20 @@
+# GhostMac Device-Tree Profile: Apple Silicon Developer Transition Kit (A12Z DTK)
+name = "dtk-a12z-bigsur"
+description = "Apple Silicon Developer Transition Kit (Mac mini A12Z Bionic, ADP3,2 / J273aAP)"
+
+[identity]
+model = "ADP3,2"
+cpu_brand = "Apple A12Z Bionic"
+board = "J273aAP"
+target_type = "J273a"
+hostname = "DTK-A12Z"
+serial = "C02DTKA12ZGH"
+
+[display]
+width = 1920
+height = 1080
+ppi = 110
+refresh_hz = 60
+touch_rotate = 0
+dynamic_island = "off"
+window_title = "GhostMac — Apple Silicon DTK (A12Z / macOS 11.0)"
