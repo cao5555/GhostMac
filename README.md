@@ -80,7 +80,7 @@
 | **macOS 11–12 (Big Sur / Monterey)** | ARM64 | No (no Rosetta 2 needed) | Supported (catalog) | GUI presets; IOKit/Metal SPI matrix expanding |
 | **macOS 10.15.7 Catalina** | x86_64 | **Yes** — macOS 14+ w/ Linux Rosetta 2 | **Experimental (M4.20)** | Interactive `Terminal.app` + `Disk Utility.app`, Metal GPU, `` Menu Bar, live typing & window drag (`BaseSystem.dmg`); full installed disk & multi-window compositor WIP |
 | **macOS 10.14 Mojave and earlier** | x86_64 / i386 | — | **Not yet available** | **Currently unsupported — do not expect bootable images below 10.15 Catalina yet** |
-| **Apple Silicon A12Z DTK (`ADP3,2` / macOS 11.0 Beta 10)** | arm64e | No (no Rosetta 2 needed) | **Not yet available** | **Currently unavailable (WIP)** — reaches Login Screen & `Aqua` session bootstrap, blocked on `WindowServer` `IOSurface`/GPU region leak before live Desktop |
+| **Apple Silicon A12Z DTK (`ADP3,2` / macOS 11.0 Beta 10)** | arm64e | No (no Rosetta 2 needed) | **Not yet available** | **Currently unavailable (WIP)** — reaches Login Screen & `Aqua` session bootstrap, blocked on `WindowServer` `IOSurface`/GPU region leak before live Desktop ([details](docs/DTK_A12Z_BIGSUR.md)) |
 
 ---
 
