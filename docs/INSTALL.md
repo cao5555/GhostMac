@@ -14,7 +14,7 @@ This guide walks through building, configuring, and deploying **GhostMac** on an
   - *Recommended*: **64 GB+ free** if you keep the downloaded macOS IPSW archive locally.
 - **Host OS**: **macOS 13 Ventura or newer** (tested on macOS 27.3 Beta `26C5047e`). Rosetta 2 is **not required** for ARM64 guest macOS 11–27; macOS 14 Sonoma+ with Rosetta 2 is only needed for experimental x86_64 guest macOS 10.15 Catalina.
 
-> **Guest OS Notice**: **Guest** macOS versions below 10.15 Catalina (10.14 Mojave and earlier) are **not yet supported**, and 10.15.7 Catalina is **experimental / not yet usable**. Pre-built `GhostMac.app` preview releases (`.dmg` / `.tar.gz`) are available on [GitHub Releases (`v0.1.0`)](https://github.com/cao5555/GhostMac/releases/tag/v0.1.0).
+> **Guest OS Notice**: **Guest** macOS versions below 10.15 Catalina (10.14 Mojave and earlier) are **not yet supported**, **Apple Silicon A12Z DTK (`ADP3,2` / macOS 11.0 Beta 10 `20A5395g`) is currently unavailable (WIP)**, and 10.15.7 Catalina is **experimental / not yet usable**. Pre-built `GhostMac.app` preview releases (`.dmg` / `.tar.gz`) are available on [GitHub Releases (`v0.1.0`)](https://github.com/cao5555/GhostMac/releases/tag/v0.1.0).
 
 ### Android Tablet (Required)
 - **OS**: Android 11 or newer (API 30+).

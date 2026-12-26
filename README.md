@@ -34,7 +34,7 @@
 > - For **experimental x86_64 macOS 10.15.7 Catalina guests**: Host **macOS 14 Sonoma or newer** with **Apple Linux Rosetta 2** enabled *(Apple Silicon Macs natively shipped with macOS 11 minimum; Catalina runs as a guest through Linux Rosetta 2 + `ikernel-linux-x86_64`)*.
 
 > [!WARNING]
-> **Guest OS Availability**: **Guest macOS versions below 10.15 Catalina (10.14 Mojave and earlier) are not yet available.**
+> **Guest OS Availability**: **Guest macOS versions below 10.15 Catalina (10.14 Mojave and earlier) are not yet available.** **Apple Silicon A12Z DTK (`ADP3,2` / macOS 11.0 Beta 10 `20A5395g`) is also currently unavailable (WIP).**
 > **macOS 10.15.7 Catalina (x86_64)** is currently **experimental**: unmodified Apple-signed `BaseSystem.dmg` boots with native Metal GPU acceleration, crisp `` Menu Bar, interactive `Terminal.app`, `Disk Utility.app`, live keyboard input, pixel-accurate cursor, and smooth window dragging (M4.20). A full installed Catalina system disk and native multi-window desktop compositor are still in progress.
 
 ---
@@ -80,6 +80,7 @@
 | **macOS 11–12 (Big Sur / Monterey)** | ARM64 | No (no Rosetta 2 needed) | Supported (catalog) | GUI presets; IOKit/Metal SPI matrix expanding |
 | **macOS 10.15.7 Catalina** | x86_64 | **Yes** — macOS 14+ w/ Linux Rosetta 2 | **Experimental (M4.20)** | Interactive `Terminal.app` + `Disk Utility.app`, Metal GPU, `` Menu Bar, live typing & window drag (`BaseSystem.dmg`); full installed disk & multi-window compositor WIP |
 | **macOS 10.14 Mojave and earlier** | x86_64 / i386 | — | **Not yet available** | **Currently unsupported — do not expect bootable images below 10.15 Catalina yet** |
+| **Apple Silicon A12Z DTK (`ADP3,2` / macOS 11.0 Beta 10)** | arm64e | No (no Rosetta 2 needed) | **Not yet available** | **Currently unavailable (WIP)** — reaches Login Screen & `Aqua` session bootstrap, blocked on `WindowServer` `IOSurface`/GPU region leak before live Desktop |
 
 ---
 

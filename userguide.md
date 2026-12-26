@@ -3,7 +3,7 @@
 Welcome to **GhostMac** — a native macOS virtualization stack and SwiftUI manager that lets you run spoofable **Apple Silicon Mac identities (M1–M6, including Pro, Max, and Ultra)** with hardware Metal GPU acceleration from **macOS 11 Big Sur to macOS 27.3**, experiment with **x86_64 macOS 10.15.7 Catalina** via Apple Linux Rosetta 2, and optionally stream headless to an **Android tablet** as a multitouch display.
 
 > [!WARNING]
-> **Guest OS Availability Notice**: **Guest macOS versions below 10.15 Catalina (10.14 Mojave and earlier) are not yet available.**
+> **Guest OS Availability Notice**: **Guest macOS versions below 10.15 Catalina (10.14 Mojave and earlier) are not yet available.** **Apple Silicon A12Z DTK (`ADP3,2` / macOS 11.0 Beta 10 `20A5395g`) is also currently unavailable (WIP).**
 > **macOS 10.15.7 Catalina (x86_64)** is currently **experimental** (interactive `Terminal.app` and `Disk Utility.app` from `BaseSystem.dmg` are live with Metal acceleration as of M4.20; a full installed system disk and multi-window desktop compositor are still in progress).
 
 ---
@@ -31,6 +31,7 @@ GhostMac does **not** redistribute macOS installers, firmware, or proprietary Ap
 | **macOS 11–26 (Big Sur – Tahoe)** | ARM64 | Supported (catalog) | Multi-version ARM64 testing with spoofable M1–M6 identities (IOKit/Metal SPI compatibility expanding) |
 | **macOS 10.15.7 Catalina** | x86_64 | **Experimental (M4.20)** | Boots unmodified Apple-signed `BaseSystem.dmg` under Apple Linux Rosetta 2 + Metal (`Terminal.app`, `Disk Utility.app`, `` Menu Bar, live keyboard & window drag) |
 | **macOS 10.14 Mojave and earlier** | x86_64 / i386 | **Not yet available** | **Currently unsupported** |
+| **Apple Silicon A12Z DTK (`ADP3,2` / macOS 11.0 Beta 10)** | arm64e | **Not yet available** | **Currently unavailable (WIP)** — reaches Login Screen & `Aqua` session bootstrap, blocked on `WindowServer` `IOSurface`/GPU region leak |
 
 > **Why is Rosetta 2 optional?**
 > Apple Silicon Macs natively shipped with **macOS 11 Big Sur** as their minimum host OS. GhostMac **never requires Rosetta 2 when running ARM64 macOS 11–27.3 guests**. Apple Linux Rosetta 2 (`VZLinuxRosettaDirectoryShare`, available on **macOS 14 Sonoma+**) is **only** required if you want to run the experimental **x86_64 macOS 10.15.7 Catalina** guest path.
@@ -227,6 +228,7 @@ GhostMac's Phase 4 (Route 2) runs unmodified Apple-signed **x86_64 macOS 10.15.7
   - Boots from `BaseSystem.dmg` (Recovery environment), not yet a full installed Catalina system disk
   - Native multi-window `WindowServer` desktop compositing is still WIP
   - **Versions below 10.15 Catalina (10.14 Mojave and earlier) are not yet available**
+  - **Apple Silicon A12Z DTK (`ADP3,2` / macOS 11.0 Beta 10 `20A5395g`) is currently unavailable (WIP)**
 
 For technical architecture details, see [docs/X86_64_ROSETTA_DESIGN.md](docs/X86_64_ROSETTA_DESIGN.md).
 
