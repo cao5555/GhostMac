@@ -2,7 +2,7 @@
 
 # GhostMac
 
-**Run any Apple Silicon Mac identity — M1 through M6, including Pro, Max, and Ultra — with native Metal GPU acceleration across macOS 11 Big Sur to macOS 27.3. Plus experimental x86_64 macOS 10.15.7 Catalina via Apple Linux Rosetta 2, a native SwiftUI VM manager (`GhostMac.app`), and an optional headless Android tablet touch-display mode.**
+**Run any Apple Silicon Mac identity — M1 through M6, including Pro, Max, and Ultra — with native Metal GPU acceleration across macOS 11 Big Sur to macOS 27.3. Plus experimental x86_64 macOS 10.15.7 Catalina via switchable Apple Linux Rosetta 2 or FEX-Emu, a native SwiftUI VM manager (`GhostMac.app`), and an optional headless Android tablet touch-display mode.**
 
 <p>
   <a href="https://github.com/cao5555/GhostMac/releases/tag/v0.1.0"><img src="https://img.shields.io/badge/release-v0.1.0-0A84FF?style=for-the-badge&logo=github" alt="Release v0.1.0" /></a>
@@ -31,11 +31,11 @@
 > [!IMPORTANT]
 > **Host Requirements**: Requires an **Apple Silicon Mac (M1–M6)** with **16 GB unified memory minimum** and **40–50 GB free disk space**.
 > - For **ARM64 macOS 11–27.3 guests**: Host **macOS 13 Ventura or newer**. **Rosetta 2 is NOT required.**
-> - For **experimental x86_64 macOS 10.15.7 Catalina guests**: Host **macOS 14 Sonoma or newer** with **Apple Linux Rosetta 2** enabled *(Apple Silicon Macs natively shipped with macOS 11 minimum; Catalina runs as a guest through Linux Rosetta 2 + `ikernel-linux-x86_64`)*.
+> - For **experimental x86_64 macOS 10.15.7 Catalina guests**: Host **macOS 14 Sonoma or newer** with **Apple Linux Rosetta 2** enabled, or switch to open-source **FEX-Emu** *(macOS 28+ ready)* in `GhostMac.app` / CLI *(Apple Silicon Macs natively shipped with macOS 11 minimum; Catalina runs via Linux Rosetta 2 or FEX-Emu + `ikernel-linux-x86_64`)*.
 
 > [!WARNING]
 > **Guest OS Availability**: **Guest macOS versions below 10.15 Catalina (10.14 Mojave and earlier) are not yet available.** **Apple Silicon A12Z DTK (`ADP3,2` / macOS 11.0 Beta 10 `20A5395g`) is also currently unavailable (WIP).**
-> **macOS 10.15.7 Catalina (x86_64)** is currently **experimental**: unmodified Apple-signed `BaseSystem.dmg` boots with native Metal GPU acceleration, crisp `` Menu Bar, interactive `Terminal.app`, `Disk Utility.app`, live keyboard input, pixel-accurate cursor, and smooth window dragging (M4.20). A full installed Catalina system disk and native multi-window desktop compositor are still in progress.
+> **macOS 10.15.7 Catalina (x86_64)** is currently **experimental (M4.34)**: full 15.34 GB Catalina desktop (`19H15`) runs with native Metal GPU acceleration, Catalina Island wallpaper, 10-icon translucent Dock + Trash, open-source `GhostMac Files.app`, interactive top-right Menu Bar dropdowns (App Switcher, Wi-Fi, Battery, live Clock toggle), `Terminal.app`, `System Preferences`, `Activity Monitor`, `Disk Utility`, and switchable **Rosetta 2 / FEX-Emu** binary translators in both `GhostMac.app` and CLI.
 
 ---
 
@@ -44,7 +44,7 @@
 - **Native `GhostMac.app` GUI (SwiftUI + Metal, `< 1 ms` scanout)** — Multi-VM sidebar, **Create VM** wizard (RAM, disk size, custom storage folder, macOS version, Mac identity, multi-threaded CDN download, local `.dmg`/`.img`/`.ipsw`/`.raw` auto-detection), **Import Local VM…**, standalone pop-out display window, fullscreen mode with a **draggable translucent Dynamic Island bar** (Shutdown / Restart / Cursor Grab), `⌃⌥G` host/guest mouse toggle with a dismissible launch tip, smart cursor auto-hide on touch-enabled MacBooks, and single/all-VM log export.
 - **Spoofable Any-Mac Identities & Device Trees (`profiles/*.toml`)** — Switch between **M1–M6 series** Apple Silicon presets (`M1`, `M1 Pro`, `M2 Ultra`, `M3`, `M4 Max`, `M5 Max`, `M5 Ultra`, `Mac17,11` touch MBP, notchless MacBook Air, 16-inch XDR MBP, 4K iMac) plus Intel x86_64 presets (`MacBookPro16,1`, `MacPro7,1`), with built-in **M5 Pro (15+16)** and **M6 (12+12)** GPU optimization profiles and automatic compatibility greying in unified menus.
 - **Zero-Copy Dual NVDIMM + Native Metal GPU** — Maps a **1024 MiB** GPU region NVDIMM and **256 MiB** surface/RPC NVDIMM as cacheable `MT_NORMAL` memory via a 55-line Linux kernel module (`mactouch_shm.ko`). Host `gpu-host` executes rendering directly on the Apple Silicon Metal GPU — running **macOS 27.3 (`26C5047e`)** at **60 fps** with full **Liquid Glass** Menu Bar & Dock and **0 Metal shader compilation errors**.
-- **Experimental x86_64 macOS 10.15.7 Catalina on Apple Silicon (M4.20)** — Runs unmodified Apple-signed x86_64 Catalina `/sbin/launchd` + 45+ daemons under Apple Linux Rosetta 2 (`VZLinuxRosettaDirectoryShare`) and `ikernel-linux-x86_64`, paired with native Catalina x86_64 `reims-graphics.bundle` (no `IOGPU.framework` dependency) for live Metal rendering, interactive `Terminal.app` (`sw_vers` verified live as `10.15.7 19H15`), `Disk Utility.app`, `IDKY` keyboard typing, `CI_ENABLE_CL_CPU=0` `` Apple logo rendering, and smooth titlebar window dragging.
+- **Experimental x86_64 macOS 10.15.7 Catalina on Apple Silicon (M4.34)** — Runs full 15.34 GB unmodified Apple-signed x86_64 Catalina (`19H15`) `/sbin/launchd` + daemons under switchable **Apple Linux Rosetta 2** (`VZLinuxRosettaDirectoryShare`) or **FEX-Emu** / `a2x` / `box64` / `qemu` (selectable in `GhostMac.app` **Create VM** & **Settings**, plus CLI `--translator`), paired with native Catalina x86_64 `reims-graphics.bundle` (no `IOGPU.framework`), Catalina Island wallpaper, 10-icon translucent Dock + Trash, open-source `GhostMac Files.app`, interactive top-right Menu Bar dropdowns (App Switcher, Wi-Fi, Battery, live Clock toggle), `Terminal.app` (`sw_vers` verified live as `10.15.7 19H15`), `System Preferences`, `Activity Monitor`, and `Disk Utility`.
 - **Optional Headless Android Tablet Touch Display** — Run with zero host VM windows and stream to an Android 11+ tablet via zero-copy `CVPixelBufferCreateWithBytes` → `VideoToolbox` HEVC (**~9.1–9.8 ms** encode, **~15 ms** glass-to-photon) over USB-C (`adb reverse`) or 5 GHz Wi-Fi LAN. The Kotlin kiosk app (`android/`) includes an iOS 26+ Liquid Glass collapsible shortcut bar (`Esc`, `Tab`, sticky `⌃`/`⌥`/`⌘`, `⌘Space`, `⌨`, `⚙`), adjustable opacity (`10%–100%`), auto-hide soft keyboard icon with hardware keyboards, and on-demand native macOS hardware cursor (`IDCB`/`IDCP`).
 
 ---
@@ -58,14 +58,14 @@
   <img src="docs/assets/ghostmac-touch-settings.jpg" alt="Native macOS Touch Display settings on optional Android tablet" width="49%" />
 </p>
 
-### Experimental x86_64 macOS 10.15.7 Catalina on Apple Silicon (M4.20)
+### Experimental x86_64 macOS 10.15.7 Catalina on Apple Silicon (M4.34)
 
 <p align="center">
-  <img src="docs/assets/catalina-terminal-live.png" alt="Catalina 10.15.7 Terminal.app running sw_vers live under Rosetta 2 and Metal" width="49%" />
-  <img src="docs/assets/catalina-window-drag.png" alt="Catalina 10.15.7 Apple Menu Bar and dragged Terminal window" width="49%" />
+  <img src="docs/assets/catalina-desktop-dock.png" alt="Catalina 10.15.7 Desktop with Catalina Island wallpaper, 10-icon Dock, Trash, Desktop Icons, and top-right Menu Bar extras" width="49%" />
+  <img src="docs/assets/catalina-files-browser.png" alt="GhostMac Files.app floating over Catalina wallpaper and Dock with native Menu Bar extras" width="49%" />
 </p>
 <p align="center">
-  <sub>Unmodified Apple-signed Catalina <code>BaseSystem.dmg</code> running on Apple Silicon via Linux Rosetta 2 + Metal <code>reims-graphics.bundle</code> — live <code>sw_vers</code> (<code>10.15.7 / 19H15</code>), crisp <code></code> Menu Bar, active traffic lights, <code>IDKY</code> keyboard input, and smooth window dragging.</sub>
+  <sub>Full 15.34 GB Catalina 10.15.7 (<code>19H15</code>) running on Apple Silicon via switchable Linux Rosetta 2 / FEX-Emu + Metal <code>reims-graphics.bundle</code> — Catalina Island wallpaper, 10-icon translucent Dock + Trash, desktop icons, open-source <code>GhostMac Files.app</code>, interactive top-right Menu Bar dropdowns, and live unsandboxed Catalina apps (zero DSMOS bypass).</sub>
 </p>
 
 ---
@@ -78,7 +78,7 @@
 | **macOS 26 Tahoe** | ARM64 | No (no Rosetta 2 needed) | Supported (catalog) | GUI preset + device-tree support |
 | **macOS 13–15 (Ventura–Sequoia)** | ARM64 | No (no Rosetta 2 needed) | Supported (catalog) | GUI presets; IOKit/Metal SPI matrix expanding |
 | **macOS 11–12 (Big Sur / Monterey)** | ARM64 | No (no Rosetta 2 needed) | Supported (catalog) | GUI presets; IOKit/Metal SPI matrix expanding |
-| **macOS 10.15.7 Catalina** | x86_64 | **Yes** — macOS 14+ w/ Linux Rosetta 2 | **Experimental (M4.20)** | Interactive `Terminal.app` + `Disk Utility.app`, Metal GPU, `` Menu Bar, live typing & window drag (`BaseSystem.dmg`); full installed disk & multi-window compositor WIP |
+| **macOS 10.15.7 Catalina** | x86_64 | **Yes** — Rosetta 2 (macOS 14+) or FEX-Emu / a2x / Box64 | **Experimental (M4.34)** | Full 15.34 GB Catalina desktop (`19H15`), wallpaper, 10-icon Dock + Trash, `GhostMac Files.app`, top-right Menu Bar dropdowns, `Terminal.app`, `System Preferences`, `Activity Monitor`, `Disk Utility`, and Rosetta 2 / FEX-Emu switcher |
 | **macOS 10.14 Mojave and earlier** | x86_64 / i386 | — | **Not yet available** | **Currently unsupported — do not expect bootable images below 10.15 Catalina yet** |
 | **Apple Silicon A12Z DTK (`ADP3,2` / macOS 11.0 Beta 10)** | arm64e | No (no Rosetta 2 needed) | **Not yet available** | **Currently unavailable (WIP)** — reaches Login Screen & `Aqua` session bootstrap, blocked on `WindowServer` `IOSurface`/GPU region leak before live Desktop ([details](docs/DTK_A12Z_BIGSUR.md)) |
 
@@ -118,7 +118,7 @@ flowchart TB
     UserArm["Unmodified macOS /sbin/launchd\nWindowServer · AppKit · Metal"]
   end
 
-  subgraph X86["x86_64 Guest Path (Experimental 10.15.7 · macOS 14+ Rosetta 2)"]
+  subgraph X86["x86_64 Guest Path (Experimental 10.15.7 · Rosetta 2 / FEX-Emu)"]
     VZ["Virtualization.framework\nVZLinuxRosettaDirectoryShare"]
     iKX86["ikernel-linux-x86_64\n+ memfd IOFramebuffer (:27042)"]
     UserX86["Unmodified Catalina /sbin/launchd\nreims-graphics.bundle (Metal)"]
@@ -174,9 +174,10 @@ cp config/example.toml config/local.toml
 ./scripts/start-local-window.sh --profile mba13-notchless
 # Other presets: mbp14-m1-pro | mbp16-xdr | imac-4k | macstudio-m2-ultra | macstudio-m5-ultra
 
-# Option B (Experimental): x86_64 macOS 10.15.7 Catalina via Rosetta 2 + Metal (requires BaseSystem.dmg)
-./scripts/start-catalina-rosetta.sh --profile profiles/mbp16-catalina-i9.toml --ram-gb 4 --app terminal
-# Or launch Disk Utility: add --app diskutil
+# Option B (Experimental): x86_64 macOS 10.15.7 Catalina (Rosetta 2 default, or --translator fex)
+./scripts/start-catalina-rosetta.sh --profile profiles/mbp16-catalina-i9.toml --ram-gb 6 --disk vm-base/catalina-10.15.7-rootfs --translator rosetta
+# Switch to open-source FEX-Emu (macOS 28+ ready; requires ARM64 Linux ELF FEXInterpreter)
+./scripts/start-catalina-rosetta.sh --profile profiles/mbp16-catalina-i9.toml --ram-gb 6 --disk vm-base/catalina-10.15.7-rootfs --translator fex --translator-bin path/to/FEXInterpreter
 
 # Option C (Optional): Headless Mac -> Android Tablet Touchscreen Mode (zero host windows)
 ./scripts/start-ikernel-stack.sh --profile mbp14-touch
@@ -201,11 +202,10 @@ adb install -r android/build-cli/MacTouchKiosk-debug.apk
 - [x] **Phase 1 — Native Local Zero-Copy Metal Window & `GhostMac.app` GUI**: SwiftUI + Metal desktop app (`< 1 ms` latency, zero `VideoToolbox` overhead), multi-VM sidebar, Create/Import VM wizards, custom disk folder, pop-out fullscreen window with draggable Dynamic Island bar, `⌃⌥G` mouse-switch shortcut, touch-MacBook cursor auto-hide, per-VM/all-VM log export, and optional headless Android tablet mode.
 - [x] **Phase 2 — Declarative Device-Tree Profiles**: Spoof `Mac17,11` touch MBP, `M1 Pro`, `M2 Ultra`, `M5 Ultra`, notchless MacBook Air, 16-inch XDR MBP, 4K iMac, Intel `MacBookPro16,1` / `MacPro7,1`, custom DPI/aspect ratio, and Dynamic Island via `profiles/*.toml`.
 - [ ] **Phase 3 — Multi-Version ARM64 macOS Matrix** *(in progress)*: GUI catalog covers macOS 11–27 (live-verified on macOS 27.3 `26C5047e`). Expanding Darwin/IOKit/Metal SPI compatibility across older ARM64 macOS versions.
-- [ ] **Phase 4 — Pre-Big Sur x86_64 macOS (Route 2: `ikernel-linux-x86_64` + Linux Rosetta 2)** *(M4.0–M4.20 live)*:
-  - Unmodified Apple-signed macOS 10.15.7 Catalina `/sbin/launchd` + 45+ daemons under `VZLinuxRosettaDirectoryShare`.
+- [ ] **Phase 4 — Pre-Big Sur x86_64 macOS (Route 2: `ikernel-linux-x86_64` + Rosetta 2 / FEX-Emu)** *(Experimental, M4.0–M4.34 live)*:
+  - Full 15.34 GB unmodified Apple-signed macOS 10.15.7 Catalina (`19H15`) `/sbin/launchd` + daemons under switchable **Apple Linux Rosetta 2** or **FEX-Emu** (`--translator rosetta|fex|a2x|box64|qemu|custom`, selectable in `GhostMac.app` Create VM & Settings).
   - Native Catalina x86_64 `reims-graphics.bundle` (no `IOGPU.framework`) with Metal blit/readback and `dedicatedMemorySize`/`sharedMemorySize` selectors.
-  - Crisp `` Apple logo & Menu Bar (`CI_ENABLE_CL_CPU=0`), interactive `Terminal.app` + live `bash` PTY (`sw_vers` -> `10.15.7 19H15`), `Disk Utility.app`, `IDKY` keyboard typing, pixel-accurate cursor, and smooth window dragging.
-  - *Next*: Full installed Catalina system disk boot & native multi-window `WindowServer` compositing.
+  - Persistent Catalina Island wallpaper, 10-icon translucent Dock + Trash, desktop icons (`Macintosh HD`, `Applications`), open-source `GhostMac Files.app`, non-modal top-right Menu Bar dropdowns (App Switcher, Wi-Fi, Battery, live Clock toggle), interactive `Terminal.app`, `System Preferences`, `Activity Monitor`, and `Disk Utility` (zero DSMOS bypass).
   - **Reminder: Guest macOS versions below 10.15 Catalina (10.14 Mojave and earlier) are not yet available.**
 
 ---

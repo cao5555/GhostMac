@@ -24,6 +24,8 @@ final class CreateVMFormState: ObservableObject {
     @Published var panelPPI = IdentityPreset.all[0].ppi
     @Published var dynamicIsland = IdentityPreset.all[0].dynamicIsland
     @Published var gpuOptimization: GPUOptimizationProfile = .auto
+    @Published var x86Translator: X86TranslatorBackend = .auto
+    @Published var customTranslatorPath: String = ""
 
     @Published var memoryGB: Double = 8
     @Published var diskGB: Double = 32
@@ -258,6 +260,46 @@ struct CreateVMSheet: View {
                     }
                 }
 
+                if form.selectedRelease.isX86Only || form.selectedPreset.isIntel {
+                    Section("x86_64 Binary Translator (Rosetta 2 / FEX)") {
+                        HStack(spacing: 8) {
+                            ForEach([X86TranslatorBackend.rosetta, .fex, .auto]) { mode in
+                                let title: String = {
+                                    switch mode {
+                                    case .rosetta: return "Apple Rosetta 2"
+                                    case .fex: return "FEX-Emu"
+                                    default: return "Auto"
+                                    }
+                                }()
+                                if form.x86Translator == mode {
+                                    Button(title) { form.x86Translator = mode }
+                                        .buttonStyle(.borderedProminent)
+                                        .controlSize(.small)
+                                } else {
+                                    Button(title) { form.x86Translator = mode }
+                                        .buttonStyle(.bordered)
+                                        .controlSize(.small)
+                                }
+                            }
+                            Spacer()
+                        }
+                        Picker("Translator", selection: $form.x86Translator) {
+                            ForEach(X86TranslatorBackend.allCases) { t in
+                                Text(t.label).tag(t)
+                            }
+                        }
+                        if form.x86Translator != .auto && form.x86Translator != .rosetta {
+                            HStack {
+                                TextField("Translator Binary Path (ARM64 Linux ELF)", text: $form.customTranslatorPath)
+                                Button("Browse…") { pickTranslatorBinary() }
+                            }
+                            Text("Provide an AArch64 Linux ELF binary (e.g. FEXInterpreter, a2x, box64, or qemu-x86_64-static). Leave blank to auto-detect inside the guest VM or third_party/fex/FEXInterpreter.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+
                 Section("Disk Image / IPSW Source") {
                     HStack {
                         TextField("VM Disk Storage Folder (choose folder)", text: $form.diskStorageFolder)
@@ -367,6 +409,8 @@ struct CreateVMSheet: View {
                         }
                         finalDiskPath = newImgPath
                     }
+                    let isX86New = form.selectedRelease.isX86Only || form.selectedPreset.isIntel
+                    let trimmedTranslatorBin = form.customTranslatorPath.trimmingCharacters(in: .whitespacesAndNewlines)
                     let vm = GhostVMConfig(
                         name: vmName,
                         macOSVersion: form.selectedRelease.title,
@@ -385,6 +429,8 @@ struct CreateVMSheet: View {
                         panelPPI: form.panelPPI,
                         dynamicIsland: form.dynamicIsland,
                         gpuOptimization: form.gpuOptimization,
+                        x86Translator: isX86New ? form.x86Translator : nil,
+                        customTranslatorPath: (isX86New && form.x86Translator != .rosetta && !trimmedTranslatorBin.isEmpty) ? trimmedTranslatorBin : nil,
                         diskImagePath: finalDiskPath
                     )
                     store.addVM(vm)
@@ -432,6 +478,18 @@ struct CreateVMSheet: View {
         }
         if panel.runModal() == .OK, let url = panel.url {
             form.detectAndApplyImage(path: url.path)
+        }
+    }
+
+    private func pickTranslatorBinary() {
+        let panel = NSOpenPanel()
+        panel.title = "Select ARM64 Linux ELF Translator Binary"
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.prompt = "Select"
+        if panel.runModal() == .OK, let url = panel.url {
+            form.customTranslatorPath = url.path
         }
     }
 }

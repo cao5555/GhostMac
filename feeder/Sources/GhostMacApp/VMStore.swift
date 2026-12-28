@@ -472,11 +472,11 @@ final class VMStore: ObservableObject {
             gpuOptEnv = "export GHOSTMAC_GPU_OPT_PROFILE=standard"
         }
 
-        let isX86Legacy = vm.macOSVersion.contains("10.15") || vm.macOSVersion.contains("10.14") || vm.macOSVersion.contains("x86_64")
+        let isX86Legacy = vm.isX86VM
         let translatorArgs: String
         if isX86Legacy {
             let bin = vm.effectiveCustomTranslatorPath.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !bin.isEmpty {
+            if vm.effectiveX86Translator != .rosetta && !bin.isEmpty {
                 translatorArgs = " --translator \"\(vm.effectiveX86Translator.rawValue)\" --translator-bin \"\(bin)\""
             } else {
                 translatorArgs = " --translator \"\(vm.effectiveX86Translator.rawValue)\""

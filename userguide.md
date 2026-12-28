@@ -4,7 +4,7 @@ Welcome to **GhostMac** — a native macOS virtualization stack and SwiftUI mana
 
 > [!WARNING]
 > **Guest OS Availability Notice**: **Guest macOS versions below 10.15 Catalina (10.14 Mojave and earlier) are not yet available.** **Apple Silicon A12Z DTK (`ADP3,2` / macOS 11.0 Beta 10 `20A5395g`) is also currently unavailable (WIP).**
-> **macOS 10.15.7 Catalina (x86_64)** is currently **experimental** (interactive `Terminal.app` and `Disk Utility.app` from `BaseSystem.dmg` are live with Metal acceleration as of M4.20; a full installed system disk and multi-window desktop compositor are still in progress).
+> **macOS 10.15.7 Catalina (x86_64)** is currently **experimental (M4.34)**: full 15.34 GB Catalina desktop (`19H15`) runs with Metal acceleration, Catalina Island wallpaper, 10-icon translucent Dock + Trash, open-source `GhostMac Files.app`, top-right Menu Bar dropdowns, and switchable **Rosetta 2 / FEX-Emu** translators in both `GhostMac.app` and CLI.
 
 ---
 
@@ -29,7 +29,7 @@ GhostMac does **not** redistribute macOS installers, firmware, or proprietary Ap
 |---|---|---|---|
 | **macOS 27.3 Golden Gate** | ARM64 | **Verified** | Daily showcase: 60 fps Liquid Glass, Dynamic Island, Touch Display, 0 Metal shader errors |
 | **macOS 11–26 (Big Sur – Tahoe)** | ARM64 | Supported (catalog) | Multi-version ARM64 testing with spoofable M1–M6 identities (IOKit/Metal SPI compatibility expanding) |
-| **macOS 10.15.7 Catalina** | x86_64 | **Experimental (M4.20)** | Boots unmodified Apple-signed `BaseSystem.dmg` under Apple Linux Rosetta 2 + Metal (`Terminal.app`, `Disk Utility.app`, `` Menu Bar, live keyboard & window drag) |
+| **macOS 10.15.7 Catalina** | x86_64 | **Experimental (M4.34)** | Full 15.34 GB Catalina desktop (`19H15`) via switchable Rosetta 2 / FEX-Emu + Metal (`GhostMac Files.app`, Dock, Menu Bar dropdowns, `Terminal`, `System Preferences`, `Activity Monitor`, `Disk Utility`) |
 | **macOS 10.14 Mojave and earlier** | x86_64 / i386 | **Not yet available** | **Currently unsupported** |
 | **Apple Silicon A12Z DTK (`ADP3,2` / macOS 11.0 Beta 10)** | arm64e | **Not yet available** | **Currently unavailable (WIP)** — reaches Login Screen & `Aqua` session bootstrap, blocked on `WindowServer` `IOSurface`/GPU region leak |
 
@@ -103,6 +103,8 @@ If you have no VMs yet, click **Create VM** in the main window (or use the toolb
    - Pick **RAM** (keep at least 8 GB free for host macOS on 16 GB Macs), **disk size**, and a **custom storage folder** for the VM disk files.
 4. **GPU Optimization**
    - Leave **GPU Optimization** on `Auto` (or choose an explicit profile such as **M5 Pro (15+16)** or **M6 (12+12)** when tuning for those GPUs).
+5. **x86_64 Binary Translator (macOS 10.15 / Intel VMs)**
+   - When creating a **macOS 10.15 Catalina** (or Intel x86_64) VM, use the quick switcher buttons (**Apple Rosetta 2**, **FEX-Emu**, **Auto**) or full dropdown (`a2x`, `Box64`, `QEMU`, `Custom`) to pick the translator. When choosing **FEX-Emu** or another third-party backend, optionally browse to your ARM64 Linux ELF binary (e.g. `FEXInterpreter`), or leave blank to auto-detect inside the guest VM.
 
 ### 4.2 Importing an Existing Local VM
 
@@ -111,7 +113,7 @@ Use **Import Local VM…** to register an existing disk image or previously crea
 ### 4.3 Managing & Viewing VMs
 
 - **Sidebar Switching**: Click any VM in the left sidebar to switch its view.
-- **Context Menu**: Right-click a VM in the sidebar to **Shut Down**, **Restart**, or open **Settings** (adjust RAM, identity, GPU optimization, and startup preference).
+- **Context Menu**: Right-click a VM in the sidebar to **Shut Down**, **Restart**, or open **Settings** (adjust RAM, identity, GPU optimization, **Rosetta 2 / FEX-Emu translator** for 10.15 VMs, and startup preference).
 - **Startup Preference**: Choose whether GhostMac opens the last active VM by default or a specific VM on launch.
 - **Pop-Out Display Window & Fullscreen**: While a VM is running, click the detached-window button in the top-right corner to open it in a standalone Metal window. Enter fullscreen to reveal a **draggable translucent Dynamic Island control bar** with quick **Shut Down**, **Restart**, and cursor controls.
 - **Host / Guest Mouse Toggle (`⌃⌥G`)**: Press **`Control + Option + G`** (`⌃⌥G`) at any time to toggle mouse capture between the guest VM and your host Mac. On first launch, a tip sheet explains this shortcut; check **"Hide ⌃⌥G mouse-switch tip on VM launch"** (or toggle it in Settings) to silence it on future launches.
@@ -169,7 +171,7 @@ Copy any file in `profiles/*.toml` and adjust its fields (`model`, `cpu_brand`, 
 
 ## 6. Experimental: Running x86_64 macOS 10.15.7 Catalina
 
-GhostMac's Phase 4 (Route 2) runs unmodified Apple-signed **x86_64 macOS 10.15.7 Catalina** userland on Apple Silicon using **Apple Linux Rosetta 2** (`VZLinuxRosettaDirectoryShare`), `ikernel-linux-x86_64`, and the native Catalina x86_64 Metal bundle (`reims-graphics.bundle`).
+GhostMac's Phase 4 (Route 2) runs unmodified Apple-signed **x86_64 macOS 10.15.7 Catalina** userland on Apple Silicon using switchable **Apple Linux Rosetta 2** (`VZLinuxRosettaDirectoryShare`) or open-source **FEX-Emu** (plus `a2x`, `box64`, `qemu`), `ikernel-linux-x86_64`, and the native Catalina x86_64 Metal bundle (`reims-graphics.bundle`).
 
 > [!WARNING]
 > **Only macOS 10.15.7 Catalina is currently experimental.** **Guest macOS versions below 10.15 Catalina (10.14 Mojave and earlier) are not yet available.**
@@ -177,31 +179,34 @@ GhostMac's Phase 4 (Route 2) runs unmodified Apple-signed **x86_64 macOS 10.15.7
 ### Prerequisites
 
 - Apple Silicon Mac with **16 GB unified memory minimum**
-- Host **macOS 14 Sonoma or newer** with **Linux Rosetta 2** available
-- Your own legally obtained `Catalina-10.15.7-BaseSystem.dmg` placed at `downloads/Catalina-10.15.7-BaseSystem.dmg` (or passed explicitly via `--disk`)
+- Host **macOS 14 Sonoma or newer** with **Linux Rosetta 2** available (or an ARM64 Linux ELF **FEX-Emu** / `FEXInterpreter` binary for `--translator fex`)
+- An extracted full Catalina 10.15.7 rootfs directory (e.g. `vm-base/catalina-10.15.7-rootfs`) or your own legally obtained `Catalina-10.15.7-BaseSystem.dmg`
 
 ### Launch Commands
 
 ```bash
-# Default: launch interactive Terminal.app with live bash PTY
+# Default on full rootfs: boots Catalina Desktop (wallpaper, 10-icon Dock, Trash, GhostMac Files.app, Menu Bar dropdowns)
 ./scripts/start-catalina-rosetta.sh \
   --profile profiles/mbp16-catalina-i9.toml \
-  --ram-gb 4 \
-  --app terminal
+  --ram-gb 6 \
+  --disk vm-base/catalina-10.15.7-rootfs
 
-# Launch Disk Utility.app
+# Explicitly select Apple Rosetta 2
 ./scripts/start-catalina-rosetta.sh \
   --profile profiles/mbp16-catalina-i9.toml \
-  --ram-gb 4 \
-  --app diskutil
+  --ram-gb 6 \
+  --disk vm-base/catalina-10.15.7-rootfs \
+  --translator rosetta
 
-# Launch Language Chooser
+# Switch to open-source FEX-Emu (macOS 28+ ready; requires ARM64 Linux ELF FEXInterpreter)
 ./scripts/start-catalina-rosetta.sh \
   --profile profiles/mbp16-catalina-i9.toml \
-  --ram-gb 4 \
-  --app language-chooser
+  --ram-gb 6 \
+  --disk vm-base/catalina-10.15.7-rootfs \
+  --translator fex \
+  --translator-bin path/to/FEXInterpreter
 
-# Override BaseSystem.dmg location explicitly
+# Lightweight BaseSystem.dmg Recovery environment (defaults to Terminal.app)
 ./scripts/start-catalina-rosetta.sh \
   --profile profiles/mbp16-catalina-i9.toml \
   --ram-gb 4 \
@@ -209,24 +214,22 @@ GhostMac's Phase 4 (Route 2) runs unmodified Apple-signed **x86_64 macOS 10.15.7
   --app terminal
 ```
 
-### Verified Screenshots (M4.20)
+### Verified Screenshots (M4.34)
 
 <p align="center">
-  <img src="docs/assets/catalina-terminal-live.png" alt="Catalina Terminal.app running sw_vers live" width="49%" />
-  <img src="docs/assets/catalina-diskutil.png" alt="Catalina Disk Utility.app native UI" width="49%" />
+  <img src="docs/assets/catalina-desktop-dock.png" alt="Catalina 10.15.7 Desktop with wallpaper, 10-icon Dock, Trash, and Menu Bar extras" width="49%" />
+  <img src="docs/assets/catalina-files-browser.png" alt="GhostMac Files.app floating over Catalina wallpaper and Dock" width="49%" />
 </p>
 
 ### What Works Today vs. Known Limitations
 
-- **Working (M4.20)**:
-  - Unmodified Apple-signed Catalina `/sbin/launchd` + 45+ daemons under Linux Rosetta 2
+- **Working (M4.34)**:
+  - Full 15.34 GB unmodified Apple-signed Catalina (`19H15`) `/sbin/launchd` + daemons under switchable **Rosetta 2 / FEX-Emu** (`GhostMac.app` Create VM / Settings + CLI `--translator`)
   - Hardware Apple Silicon Metal GPU rendering via `reims-graphics.bundle` (no `IOGPU.framework` dependency; includes `dedicatedMemorySize` & `sharedMemorySize`)
-  - Crisp `` Apple logo & Menu Bar (`CI_ENABLE_CL_CPU=0` avoids Catalina CoreImage CPU OpenCL crashes)
-  - Interactive `Terminal.app` with live `bash` PTY (`sw_vers` verified live as `Mac OS X 10.15.7 / 19H15`) and `Disk Utility.app`
-  - Live `IDKY` keyboard input, pixel-accurate cursor positioning, and smooth titlebar window dragging
+  - Persistent Catalina Island wallpaper, 10-icon translucent Dock + Trash, desktop icons (`Macintosh HD`, `Applications`), open-source `GhostMac Files.app`, and non-modal top-right Menu Bar dropdowns (App Switcher, Wi-Fi, Battery, live Clock toggle)
+  - Live `Terminal.app` (`sw_vers` -> `Mac OS X 10.15.7 / 19H15`), `System Preferences`, `Activity Monitor` (`sysmond` CPU/memory telemetry), `Disk Utility.app`, `IDKY` keyboard input, and smooth window dragging
 - **Still In Progress / Limitations**:
-  - Boots from `BaseSystem.dmg` (Recovery environment), not yet a full installed Catalina system disk
-  - Native multi-window `WindowServer` desktop compositing is still WIP
+  - Zero DSMOS bypass: Apple-encrypted `loginwindow`, `Dock`, `Finder`, and `SystemUIServer` are replaced by open-source AppKit equivalents; sandboxed apps depending on `secinitd` are not yet supported
   - **Versions below 10.15 Catalina (10.14 Mojave and earlier) are not yet available**
   - **Apple Silicon A12Z DTK (`ADP3,2` / macOS 11.0 Beta 10 `20A5395g`) is currently unavailable (WIP)**
 

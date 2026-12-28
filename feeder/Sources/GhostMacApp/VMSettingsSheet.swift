@@ -46,7 +46,7 @@ struct VMSettingsSheet: View {
                 }
 
                 Section("Device-Tree Identity") {
-                    let isX86VM = editor.vm.macOSVersion.contains("10.15") || editor.vm.macOSVersion.contains("10.14") || editor.vm.macOSVersion.contains("x86_64")
+                    let isX86VM = editor.vm.isX86VM
                     LabeledContent("Apply Preset") {
                         Menu {
                             ForEach(IdentityPreset.all) { p in
@@ -96,9 +96,30 @@ struct VMSettingsSheet: View {
                     }
                 }
 
-                if editor.vm.macOSVersion.contains("10.15") || editor.vm.macOSVersion.contains("10.14") || editor.vm.macOSVersion.contains("x86_64") {
-                    Section("x86_64 Binary Translator (macOS 28+ Ready)") {
+                if editor.vm.isX86VM {
+                    Section("x86_64 Binary Translator (Rosetta 2 / FEX)") {
                         let backend = editor.vm.effectiveX86Translator
+                        HStack(spacing: 8) {
+                            ForEach([X86TranslatorBackend.rosetta, .fex, .auto]) { mode in
+                                let title: String = {
+                                    switch mode {
+                                    case .rosetta: return "Apple Rosetta 2"
+                                    case .fex: return "FEX-Emu"
+                                    default: return "Auto"
+                                    }
+                                }()
+                                if backend == mode {
+                                    Button(title) { editor.vm.x86Translator = mode }
+                                        .buttonStyle(.borderedProminent)
+                                        .controlSize(.small)
+                                } else {
+                                    Button(title) { editor.vm.x86Translator = mode }
+                                        .buttonStyle(.bordered)
+                                        .controlSize(.small)
+                                }
+                            }
+                            Spacer()
+                        }
                         Picker(
                             "Translator",
                             selection: Binding(
@@ -130,7 +151,7 @@ struct VMSettingsSheet: View {
                                     }
                                 }
                             }
-                            Text("For macOS 28+ without Rosetta 2, provide an AArch64 Linux ELF binary (e.g. a2x, FEXInterpreter, box64, or qemu-x86_64-static) to translate ikernel-linux-x86_64 inside the Linux VM.")
+                            Text("Provide an AArch64 Linux ELF binary (e.g. FEXInterpreter, a2x, box64, or qemu-x86_64-static) to translate ikernel-linux-x86_64 inside the Linux VM. Leave blank to auto-detect inside the guest VM or third_party/fex/FEXInterpreter.")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }

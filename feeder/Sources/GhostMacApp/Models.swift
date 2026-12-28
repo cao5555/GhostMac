@@ -35,18 +35,18 @@ enum GPUOptimizationProfile: String, Codable, CaseIterable, Identifiable {
 enum X86TranslatorBackend: String, Codable, CaseIterable, Identifiable {
     case auto = "auto"
     case rosetta = "rosetta"
-    case a2x = "a2x"
     case fex = "fex"
+    case a2x = "a2x"
     case box64 = "box64"
     case qemu = "qemu"
     case custom = "custom"
     var id: String { rawValue }
     var label: String {
         switch self {
-        case .auto: return "Auto (Rosetta 2 -> a2x / FEX / Box64)"
+        case .auto: return "Auto (Rosetta 2 -> FEX / a2x / Box64)"
         case .rosetta: return "Apple Rosetta 2 (macOS <= 27)"
+        case .fex: return "FEX-Emu (Open-Source, macOS 28+ Ready)"
         case .a2x: return "a2x (Third-Party Open-Source)"
-        case .fex: return "FEX-Emu (Open-Source)"
         case .box64: return "Box64 (Open-Source)"
         case .qemu: return "QEMU User-Mode (Fallback)"
         case .custom: return "Custom Translator Binary…"
@@ -270,7 +270,7 @@ struct MacOSReleaseOption: Identifiable, Hashable {
         ),
         MacOSReleaseOption(
             id: "macos-10.15-catalina-x86",
-            title: "macOS 10.15.7 (Catalina — x86_64 Rosetta 2 + Metal)",
+            title: "macOS 10.15.7 (Catalina — x86_64 Experimental · Rosetta 2 / FEX)",
             build: "19H2026",
             globalURL: "https://swcdn.apple.com/content/downloads/56/14/001-68446-A_6243289226/5555/InstallESDDmg.pkg",
             cnMirrorURL: "https://swcdn.apple.com/content/downloads/56/14/001-68446-A_6243289226/5555/InstallESDDmg.pkg"
@@ -316,6 +316,11 @@ struct GhostVMConfig: Identifiable, Codable, Hashable {
 
     var effectiveCustomTranslatorPath: String {
         customTranslatorPath ?? ""
+    }
+
+    var isX86VM: Bool {
+        let lower = macOSVersion.lowercased()
+        return lower.contains("10.15") || lower.contains("10.14") || lower.contains("catalina") || lower.contains("mojave") || lower.contains("x86_64") || cpuBrand.contains("Intel")
     }
 
     static func defaultTouchMac(diskPath: String = "") -> GhostVMConfig {
