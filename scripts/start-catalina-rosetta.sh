@@ -252,6 +252,25 @@ if [ -f "$SCANOUT_SRC" ] && { [ ! -f "$SCANOUT_DYLIB" ] || [ "$SCANOUT_SRC" -nt 
     "$SCANOUT_SRC" -o "$SCANOUT_DYLIB" 2>/dev/null || true
 fi
 
+# 4b. Compile native open-source Catalina Desktop & Dock launcher (zero DSMOS) + convert Catalina wallpaper once
+LAUNCHER_SRC="$ROOT_DIR/ikernel-bridge/x86_64-proto/ghostmac_launcher.m"
+LAUNCHER_BIN="$ROOT_DIR/tmp/rosetta_test/ghostmac-launcher"
+if [ -f "$LAUNCHER_SRC" ] && { [ ! -f "$LAUNCHER_BIN" ] || [ "$LAUNCHER_SRC" -nt "$LAUNCHER_BIN" ]; }; then
+  clang -arch x86_64 -mmacosx-version-min=10.15 -O2 -fobjc-arc -framework Cocoa \
+    "$LAUNCHER_SRC" -o "$LAUNCHER_BIN" 2>/dev/null || true
+fi
+WALLPAPER_JPG="$ROOT_DIR/tmp/rosetta_test/catalina-wallpaper.jpg"
+if [ ! -f "$WALLPAPER_JPG" ] && [ -d "$CATALINA_SHARE_DIR/System/Library/Desktop Pictures" ]; then
+  for wsrc in \
+    "$CATALINA_SHARE_DIR/System/Library/Desktop Pictures/Catalina.heic" \
+    "$CATALINA_SHARE_DIR/System/Library/Desktop Pictures/Catalina Sunset.heic" \
+    "$CATALINA_SHARE_DIR/System/Library/Desktop Pictures/High Sierra.jpg"; do
+    if [ -f "$wsrc" ]; then
+      sips -s format jpeg -s formatOptions 82 -Z 3072 "$wsrc" --out "$WALLPAPER_JPG" >/dev/null 2>&1 && break || true
+    fi
+  done
+fi
+
 IS_FULL_ROOTFS=0
 [[ -d "$DISK_PATH" ]] && IS_FULL_ROOTFS=1
 
@@ -260,8 +279,8 @@ SESSION_APP_BIN="/System/Applications/System Preferences.app/Contents/MacOS/Syst
 case "$LAUNCH_APP" in
   desktop)
     IS_DESKTOP_MODE=1
-    SESSION_APP_BIN="/System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal"
-    RC_APP_CMD='exec "/System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal"'
+    SESSION_APP_BIN="/usr/local/bin/ghostmac-launcher"
+    RC_APP_CMD='exec "/usr/local/bin/ghostmac-launcher"'
     ;;
   syspref)
     IS_DESKTOP_MODE=1
@@ -546,6 +565,11 @@ mv -f \"\$TMP_F\" \"\$FOCUS_FILE\"
 echo \"[ghostmac-switch] focus -> PID \$TARGET (\$(cat \"\$APPS_DIR/\$TARGET\" 2>/dev/null || echo app)) seq=\$NEXT_SEQ\"
 GMSW
 chmod 755 /mnt/root/usr/local/bin/ghostmac-switch 2>/dev/null || true
+mkdir -p /mnt/root/usr/local/share
+cp -f /mnt/host/rosetta_test/ghostmac-launcher /mnt/root/usr/local/bin/ghostmac-launcher 2>/dev/null || true
+chmod 755 /mnt/root/usr/local/bin/ghostmac-launcher 2>/dev/null || true
+cp -f /mnt/host/rosetta_test/catalina-wallpaper.jpg /mnt/root/usr/local/share/catalina-wallpaper.jpg 2>/dev/null || true
+chmod 644 /mnt/root/usr/local/share/catalina-wallpaper.jpg 2>/dev/null || true
 (
   i=0
   while [ \$i -lt 180 ]; do
