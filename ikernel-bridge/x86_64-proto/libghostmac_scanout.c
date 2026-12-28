@@ -40,6 +40,35 @@ static double g_disp_w = 3072.0;
 static double g_disp_h = 1920.0;
 static char g_app_reg_path[128] = {0};
 
+struct GhostMacCFRLSourceCtx {
+    long version;
+    void* info;
+    const void* (*retain)(const void*);
+    void (*release)(const void*);
+    const void* (*copyDescription)(const void*);
+    unsigned char (*equal)(const void*, const void*);
+    unsigned long (*hash)(const void*);
+    void (*schedule)(void*, void*, const void*);
+    void (*cancel)(void*, void*, const void*);
+    void (*perform)(void*);
+};
+
+struct MouseDispatch {
+    uint32_t ev_type;  // 1=LDown, 2=LUp, 3=RDown, 4=RUp, 5=Move, 6=LDrag, 7=RDrag
+    double cg_x;
+    double cg_y;
+    int32_t ev_num;
+};
+
+static pthread_mutex_t g_mouse_q_lock = PTHREAD_MUTEX_INITIALIZER;
+static struct MouseDispatch g_mouse_q[64];
+static int g_mouse_q_head = 0;
+static int g_mouse_q_tail = 0;
+static void* g_main_rl = NULL;
+static void* g_mouse_src = NULL;
+static void (*g_fn_src_signal)(void*) = NULL;
+static void (*g_fn_rl_wakeup)(void*) = NULL;
+
 static int read_focus_file(uint32_t* out_seq, pid_t* out_pid) {
     FILE* f = fopen("/private/tmp/ghostmac_focus.txt", "r");
     if (!f) {
@@ -171,19 +200,11 @@ static void activate_self_on_main(void* ctx) {
     fflush(stderr);
 }
 
-struct MouseDispatch {
-    uint32_t ev_type;  // 1=LDown, 2=LUp, 3=RDown, 4=RUp, 5=Move, 6=LDrag, 7=RDrag
-    double cg_x;
-    double cg_y;
-    int32_t ev_num;
-};
-
 static void* g_drag_win = NULL;
 static double g_drag_off_x = 0.0;
 static double g_drag_off_y = 0.0;
 
-static void dispatch_mouse_on_main(void* ctx) {
-    struct MouseDispatch* md = (struct MouseDispatch*)ctx;
+static void dispatch_mouse_item(const struct MouseDispatch* md) {
     if (!md) return;
     void* (*fn_get_class)(const char*) = dlsym(RTLD_DEFAULT, "objc_getClass");
     void* (*fn_sel)(const char*) = dlsym(RTLD_DEFAULT, "sel_registerName");
@@ -202,7 +223,6 @@ static void dispatch_mouse_on_main(void* ctx) {
         void* ev_cls = fn_get_class("NSEvent");
         void* app = app_cls ? fn_msg0(app_cls, fn_sel("sharedApplication")) : NULL;
         if (!app || !fn_msg0_b(app, fn_sel("isActive"))) {
-            free(md);
             return;
         }
         void* wins = fn_msg0(app, fn_sel("windows"));
@@ -224,12 +244,10 @@ static void dispatch_mouse_on_main(void* ctx) {
             if (md->ev_type == 6 /* LeftMouseDragged */ && fn_set_origin) {
                 CGPoint np = {ns_x - g_drag_off_x, ns_y - g_drag_off_y};
                 fn_set_origin(g_drag_win, fn_sel("setFrameOrigin:"), np);
-                free(md);
                 return;
             }
             if (md->ev_type == 2 /* LeftMouseUp */) {
                 g_drag_win = NULL;
-                free(md);
                 return;
             }
         }
@@ -257,7 +275,6 @@ static void dispatch_mouse_on_main(void* ctx) {
                 g_drag_win = hit_win;
                 g_drag_off_x = lx;
                 g_drag_off_y = ly;
-                free(md);
                 return;
             }
         }
@@ -284,7 +301,53 @@ static void dispatch_mouse_on_main(void* ctx) {
             if (ev) fn_post_ev(app, fn_sel("postEvent:atStart:"), ev, 0);
         }
     }
+}
+
+static void dispatch_mouse_on_main(void* ctx) {
+    struct MouseDispatch* md = (struct MouseDispatch*)ctx;
+    if (!md) return;
+    dispatch_mouse_item(md);
     free(md);
+}
+
+static void drain_mouse_queue_on_main(void* info) {
+    (void)info;
+    for (;;) {
+        struct MouseDispatch item;
+        int has_item = 0;
+        pthread_mutex_lock(&g_mouse_q_lock);
+        if (g_mouse_q_tail != g_mouse_q_head) {
+            item = g_mouse_q[g_mouse_q_tail];
+            g_mouse_q_tail = (g_mouse_q_tail + 1) % 64;
+            has_item = 1;
+        }
+        pthread_mutex_unlock(&g_mouse_q_lock);
+        if (!has_item) break;
+        dispatch_mouse_item(&item);
+    }
+}
+
+static void init_mouse_runloop_source(void* cf) {
+    if (!cf || g_mouse_src) return;
+    void* (*fn_rl_main)(void) = dlsym(cf, "CFRunLoopGetMain");
+    void* (*fn_src_create)(void*, long, struct GhostMacCFRLSourceCtx*) = dlsym(cf, "CFRunLoopSourceCreate");
+    void (*fn_rl_add)(void*, void*, const void*) = dlsym(cf, "CFRunLoopAddSource");
+    g_fn_src_signal = dlsym(cf, "CFRunLoopSourceSignal");
+    g_fn_rl_wakeup = dlsym(cf, "CFRunLoopWakeUp");
+    void** p_common_modes = dlsym(cf, "kCFRunLoopCommonModes");
+    if (!fn_rl_main || !fn_src_create || !fn_rl_add || !g_fn_src_signal || !g_fn_rl_wakeup || !p_common_modes || !*p_common_modes) {
+        return;
+    }
+    void* rl = fn_rl_main();
+    if (!rl) return;
+    struct GhostMacCFRLSourceCtx ctx;
+    memset(&ctx, 0, sizeof(ctx));
+    ctx.perform = drain_mouse_queue_on_main;
+    void* src = fn_src_create(NULL, 0, &ctx);
+    if (!src) return;
+    fn_rl_add(rl, src, *p_common_modes);
+    g_main_rl = rl;
+    g_mouse_src = src;
 }
 
 static void* pointer_thread(void* arg) {
@@ -355,14 +418,28 @@ static void* pointer_thread(void* arg) {
                 ghostmac_cycle_next_app();
                 continue;
             }
-            if (ev_type != 5 && atomic_load(&g_is_active_app) && fn_dispatch_async_f && main_q) {
-                struct MouseDispatch* md = (struct MouseDispatch*)malloc(sizeof(*md));
-                if (md) {
-                    md->ev_type = ev_type;
-                    md->cg_x = pt.x;
-                    md->cg_y = pt.y;
-                    md->ev_num = ev_num++;
-                    fn_dispatch_async_f(main_q, md, dispatch_mouse_on_main);
+            if (ev_type != 5 && atomic_load(&g_is_active_app)) {
+                struct MouseDispatch item;
+                item.ev_type = ev_type;
+                item.cg_x = pt.x;
+                item.cg_y = pt.y;
+                item.ev_num = ev_num++;
+                if (g_mouse_src && g_main_rl && g_fn_src_signal && g_fn_rl_wakeup) {
+                    pthread_mutex_lock(&g_mouse_q_lock);
+                    int next_h = (g_mouse_q_head + 1) % 64;
+                    if (next_h != g_mouse_q_tail) {
+                        g_mouse_q[g_mouse_q_head] = item;
+                        g_mouse_q_head = next_h;
+                    }
+                    pthread_mutex_unlock(&g_mouse_q_lock);
+                    g_fn_src_signal(g_mouse_src);
+                    g_fn_rl_wakeup(g_main_rl);
+                } else if (fn_dispatch_async_f && main_q) {
+                    struct MouseDispatch* md = (struct MouseDispatch*)malloc(sizeof(*md));
+                    if (md) {
+                        *md = item;
+                        fn_dispatch_async_f(main_q, md, dispatch_mouse_on_main);
+                    }
                 }
             }
         }
@@ -551,6 +628,7 @@ static void* scanout_thread(void* arg) {
 
     g_disp_w = (double)fn_w(d);
     g_disp_h = (double)fn_h(d);
+    init_mouse_runloop_source(cf);
     pthread_t pth;
     if (pthread_create(&pth, NULL, pointer_thread, cg) == 0) pthread_detach(pth);
 

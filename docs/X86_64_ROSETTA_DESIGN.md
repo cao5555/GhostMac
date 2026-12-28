@@ -174,3 +174,14 @@ Native ARM64 macOS gpu-host (KosmicKrisp -> Apple Silicon Metal) + GhostMac.app
     - Clicking Dock **`System Preferences`** launched full 31-icon native `System Preferences.app`.
     - Clicking top-right hot corner returned cleanly to Catalina Island desktop showing the **live running dot** beneath `System Preferences`.
     - Clicking Dock **`Disk Utility`** launched full native `Disk Utility.app` (true-color traffic lights, full toolbar & Menu Bar).
+- **M4.30 (Completed — `kCFRunLoopCommonModes` Mouse Delivery, Native AppKit Tab Switching & Default Desktop Boot)**:
+  - **Root cause of tracking-mode click starvation**: `dispatch_async_f(main_q, ...)` only drains in `NSDefaultRunLoopMode`, starving `LeftMouseUp` while AppKit controls track in `NSEventTrackingRunLoopMode`.
+  - **Fix (`libghostmac_scanout.c`)**: Added a mutex-protected `MouseDispatch` ring buffer backed by a pure-C `CFRunLoopSourceRef` registered on `CFRunLoopGetMain()` in **`kCFRunLoopCommonModes`** (`CFRunLoopSourceSignal` + `CFRunLoopWakeUp`), delivering mouse clicks/drags across both default and event-tracking run loop modes.
+  - **Desktop polish & defaults**:
+    - Updated `ghostmac_launcher.m` to load `CFBundleIconFile` `.icns` resources directly (fixing `Script Editor`'s path under `/System/Applications/Utilities/Script Editor.app`), added a live `HH:MM | Switch App ▸` top-right pill with direct click support.
+    - Updated `scripts/start-catalina-rosetta.sh` so extracted directory rootfs launches default directly to `--app desktop` (keeping `BaseSystem.dmg` Recovery images defaulting to `terminal`).
+    - Saved resized flagship screenshot at `docs/assets/catalina-desktop-dock.png`.
+  - **Verified Live at `3072×1920` (default boot without `--app`, zero crashes)**:
+    - Booted directly into Catalina Island Desktop + translucent Dock + live clock pill **`06:38 | Switch App ▸`**.
+    - Launched `Activity Monitor` from Dock (`CPU` tab: `System: 11.38%`, `User: 10.50%`, `Idle: 78.12%`, `Threads: 215`), then **clicked native `Memory` tab** and switched live to **`Memory` view** (live green `MEMORY PRESSURE` graph, `App Memory: 2.10 GB`, `Wired Memory: 79.7 MB`, `Cached Files: 356.4 MB`, `Swap Used: 0 bytes`).
+    - Note: `System Preferences` icon grid `General` click still stayed on overview grid (likely requires `NSWindow` direct click or double-click / accessibility probe in M4.31).

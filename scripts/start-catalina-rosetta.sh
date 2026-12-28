@@ -6,7 +6,7 @@ ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 PROFILE="$ROOT_DIR/profiles/mbp16-catalina-i9.toml"
 RAM_GB=4
 DISK_PATH="$ROOT_DIR/downloads/Catalina-10.15.7-BaseSystem.dmg"
-LAUNCH_APP="terminal"
+LAUNCH_APP=""
 TRANSLATOR_MODE="${GHOSTMAC_X86_TRANSLATOR:-auto}"
 TRANSLATOR_BIN="${GHOSTMAC_X86_TRANSLATOR_BIN:-}"
 TRANSLATOR_ARGS="${GHOSTMAC_X86_TRANSLATOR_ARGS:-}"
@@ -25,6 +25,14 @@ while [[ $# -gt 0 ]]; do
     *) shift ;;
   esac
 done
+
+if [[ -z "$LAUNCH_APP" ]]; then
+  if [[ -d "$DISK_PATH" ]]; then
+    LAUNCH_APP="desktop"
+  else
+    LAUNCH_APP="terminal"
+  fi
+fi
 
 case "$TRANSLATOR_MODE" in
   auto|rosetta|a2x|fex|box64|qemu|custom) ;;

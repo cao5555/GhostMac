@@ -28,7 +28,7 @@ static const struct DockAppDef kDockApps[] = {
     {"Disk Utility", "Disk Utility", "/System/Applications/Utilities/Disk Utility.app"},
     {"Font Book", "Font Book", "/System/Applications/Font Book.app"},
     {"Console", "Console", "/System/Applications/Utilities/Console.app"},
-    {"Script Editor", "Script Editor", "/System/Applications/Script Editor.app"},
+    {"Script Editor", "Script Editor", "/System/Applications/Utilities/Script Editor.app"},
     {"Automator", "Automator", "/System/Applications/Automator.app"},
 };
 static const int kDockAppCount = (int)(sizeof(kDockApps) / sizeof(kDockApps[0]));
@@ -71,13 +71,41 @@ static BOOL is_app_running(const char* matchName) {
     NSImage* _wallpaper;
     NSMutableArray<NSImage*>* _icons;
     NSRect _iconRects[16];
+    NSRect _badgeRect;
     BOOL _running[16];
+    NSString* _clockText;
     BOOL _loggedLayout;
     NSTimer* _pollTimer;
 }
 @end
 
 @implementation DesktopCanvasView
+
+- (NSImage*)loadAppIconForBundlePath:(NSString*)path {
+    NSBundle* bundle = [NSBundle bundleWithPath:path];
+    if (bundle) {
+        NSString* iconFile = bundle.infoDictionary[@"CFBundleIconFile"];
+        if (!iconFile || iconFile.length == 0) {
+            iconFile = bundle.infoDictionary[@"CFBundleIconName"];
+        }
+        if (iconFile && iconFile.length > 0) {
+            NSString* base = [iconFile hasSuffix:@".icns"] ? iconFile : [iconFile stringByAppendingString:@".icns"];
+            NSString* resPath = [path stringByAppendingPathComponent:[@"Contents/Resources" stringByAppendingPathComponent:base]];
+            NSImage* ic = [[NSImage alloc] initWithContentsOfFile:resPath];
+            if (ic && ic.size.width > 1.0) return ic;
+        }
+    }
+    NSImage* wsIcon = [[NSWorkspace sharedWorkspace] iconForFile:path];
+    if (wsIcon) return wsIcon;
+    return [NSImage imageNamed:NSImageNameApplicationIcon] ?: [[NSImage alloc] initWithSize:NSMakeSize(64, 64)];
+}
+
+- (NSString*)formattedClock {
+    time_t now = time(NULL);
+    struct tm lt;
+    localtime_r(&now, &lt);
+    return [NSString stringWithFormat:@"%02d:%02d", lt.tm_hour, lt.tm_min];
+}
 
 - (instancetype)initWithFrame:(NSRect)frameRect {
     self = [super initWithFrame:frameRect];
@@ -91,13 +119,11 @@ static BOOL is_app_running(const char* matchName) {
         fflush(stderr);
 
         _icons = [NSMutableArray arrayWithCapacity:kDockAppCount];
-        NSWorkspace* ws = [NSWorkspace sharedWorkspace];
         for (int i = 0; i < kDockAppCount; i++) {
             NSString* path = [NSString stringWithUTF8String:kDockApps[i].bundlePath];
-            NSImage* ic = [ws iconForFile:path];
-            if (!ic) ic = [NSImage imageNamed:NSImageNameApplicationIcon];
-            [_icons addObject:ic ?: [[NSImage alloc] initWithSize:NSMakeSize(64, 64)]];
+            [_icons addObject:[self loadAppIconForBundlePath:path]];
         }
+        _clockText = [self formattedClock];
         [self updateRunningStates:nil];
         _pollTimer = [NSTimer scheduledTimerWithTimeInterval:1.0
                                                       target:self
@@ -121,6 +147,11 @@ static BOOL is_app_running(const char* matchName) {
             _running[i] = now;
             changed = YES;
         }
+    }
+    NSString* clk = [self formattedClock];
+    if (![_clockText isEqualToString:clk]) {
+        _clockText = clk;
+        changed = YES;
     }
     if (changed) [self setNeedsDisplay:YES];
 }
@@ -154,20 +185,23 @@ static BOOL is_app_running(const char* matchName) {
     NSRect b = self.bounds;
     [self drawWallpaperInRect:b];
 
-    // Subtle top-right badge hinting at the hot-corner app switcher (x >= 0.94, y <= 0.025)
-    NSRect badgeRect = NSMakeRect(b.size.width - 178.0, b.size.height - 46.0, 158.0, 32.0);
+    // Subtle top-right pill showing live clock + hot-corner app switcher (x >= 0.94, y <= 0.025)
+    NSString* badgeStr = [NSString stringWithFormat:@"%@  |  Switch App ▸", _clockText ?: @"--:--"];
+    NSDictionary* badgeAttrs = @{
+        NSFontAttributeName: [NSFont monospacedDigitSystemFontOfSize:14.0 weight:NSFontWeightMedium],
+        NSForegroundColorAttributeName: [NSColor colorWithCalibratedWhite:1.0 alpha:0.95]
+    };
+    NSSize bs = [badgeStr sizeWithAttributes:badgeAttrs];
+    NSRect badgeRect = NSMakeRect(b.size.width - bs.width - 52.0, b.size.height - 46.0, bs.width + 32.0, 32.0);
+    _badgeRect = badgeRect;
     NSBezierPath* badgePath = [NSBezierPath bezierPathWithRoundedRect:badgeRect xRadius:12.0 yRadius:12.0];
     [[NSColor colorWithCalibratedWhite:0.12 alpha:0.58] setFill];
     [badgePath fill];
     [[NSColor colorWithCalibratedWhite:1.0 alpha:0.28] setStroke];
     badgePath.lineWidth = 1.0;
     [badgePath stroke];
-    NSDictionary* badgeAttrs = @{
-        NSFontAttributeName: [NSFont systemFontOfSize:14.0 weight:NSFontWeightMedium],
-        NSForegroundColorAttributeName: [NSColor colorWithCalibratedWhite:1.0 alpha:0.95]
-    };
-    [@"Switch App ▸" drawAtPoint:NSMakePoint(badgeRect.origin.x + 28.0, badgeRect.origin.y + 7.0)
-                  withAttributes:badgeAttrs];
+    [badgeStr drawAtPoint:NSMakePoint(badgeRect.origin.x + 16.0, badgeRect.origin.y + 7.0)
+           withAttributes:badgeAttrs];
 
     // GhostMac Catalina-style translucent Dock (centered at bottom)
     CGFloat iconSize = 104.0;
@@ -245,6 +279,10 @@ static BOOL is_app_running(const char* matchName) {
 
 - (void)mouseDown:(NSEvent*)event {
     NSPoint pt = [self convertPoint:event.locationInWindow fromView:nil];
+    if (NSPointInRect(pt, NSInsetRect(_badgeRect, -8.0, -8.0))) {
+        spawn_bg_cmd("/usr/local/bin/ghostmac-switch", "next");
+        return;
+    }
     for (int i = 0; i < kDockAppCount; i++) {
         // Expand hit target vertically slightly to cover running dot & Dock padding
         NSRect hit = NSInsetRect(_iconRects[i], -10.0, -24.0);
