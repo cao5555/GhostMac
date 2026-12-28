@@ -223,3 +223,21 @@ Native ARM64 macOS gpu-host (KosmicKrisp -> Apple Silicon Metal) + GhostMac.app
     - Clicking Dock **`Files`** launched **`GhostMac Files.app`** floating over the Catalina wallpaper & Dock with **1 running dot** lit, **` Files  Go`** Menu Bar, Favorites sidebar, **36 `/System/Applications` entries** with authentic icons, right Preview pane, and status bar.
     - Clicking **`System Preferences`** on `Files`'s backdrop Dock launched `System Preferences.app` floating over wallpaper & Dock with **2 running dots** lit.
     - Note (follow-up for M4.33): Hover tooltip did not visibly flush on screen (borderless `GhostMac Desktop` window needs `canBecomeKeyWindow=YES` and `GhostMacBackdropView` should call `display` on hover state change); `System Preferences` `Dock` icon click remained on the overview grid (180s guest diag loop exited before `SysPref` logged, so extending diag loop will confirm `view=` hit).
+- **M4.33 (Completed — Native Top-Right System Menu Bar Extras `NSStatusWindowLevel = 25`, Floating Pill Removed)**:
+  - **Root cause & design**: Replaced the floating dark top-right pill below the Menu Bar with a dedicated `340×22` transparent, borderless `GhostMacMenuBarWindow` (`level = NSStatusWindowLevel` / `25`, `constrainFrameRect:toScreen:` overridden so AppKit does not clamp it below the 22px Menu Bar, `ignoresMouseEvents = YES`) inside `libghostmac_backdrop.m`. Unlike the `level = -1` wallpaper/Dock backdrop, the `level = 25` Menu Bar overlay renders identically in **every** AppKit process including `GhostMac Desktop.app`.
+  - **Native Catalina light-mode Menu Bar extras (right-to-left, aligned to the measured `y=6..15` baseline of ` Desktop`)**:
+    1. **Spotlight 🔍** (launches/focuses `GhostMac Files.app`)
+    2. **Live local clock** (`[NSFont menuBarFontOfSize:14.0]`, `Tue 07:11` / click toggles `Dec 29  07:11`, refreshed via 1s `NSTimer` on `NSRunLoopCommonModes`)
+    3. **Battery + `100%`** (launches/focuses `Activity Monitor`)
+    4. **Wi-Fi** (launches/focuses `System Preferences`)
+    5. **App Switcher dual-window icon** (runs `/usr/local/bin/ghostmac-switch next`)
+  - **Cleanup & event routing**:
+    - Removed `badgeRect` and floating pill rendering from `ghostmac_dock_common.h` and `ghostmac_launcher.m`; tucked desktop icons (`Macintosh HD`, `Applications`) neatly under the 22px Menu Bar.
+    - Subclassed `GhostMacDesktopWindow` (`canBecomeKeyWindow = YES`, `canBecomeMainWindow = YES`) and added immediate `[self display]` on Dock hover change.
+    - Removed the hardcoded top-right hot-corner hijack from `pointer_thread` in `libghostmac_scanout.c`, excluded `menubar` from normal window hit-test/ordering loops, routed `cg_y <= 24.0` `LeftMouseDown` clicks to `ghostmac_menubar_handle_click`, and extended the guest diag loop to `360s`.
+  - **Verified Live at `3072×1920` (default boot without `--app`, zero crashes, zero `-Wall` warnings)**:
+    - Default boot showed zero floating pill and crisp retina extras directly inside the native 22px white Menu Bar (`[App Switcher] [Wi-Fi] 100% [Battery] Tue 07:11 [Spotlight 🔍]`).
+    - Clicking **Spotlight** in the native Menu Bar launched `GhostMac Files.app` floating over wallpaper & Dock with its own identical native top-right Menu Bar (`Tue 07:12`).
+    - Clicking **App Switcher** in `Files`'s native Menu Bar switched straight back to ` Desktop` with `Files`'s running dot lit on the Dock.
+    - Updated `docs/assets/catalina-desktop-dock.png` and `docs/assets/catalina-files-browser.png`.
+    - Note: Dock hover tooltip still did not appear on simulated `buttons=0` moves (likely `idroid_panel` only forwards/flushes `ghostmac_ptr.bin` hover or needs explicit `NSTrackingArea` investigation next).

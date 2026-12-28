@@ -18,6 +18,14 @@ static const struct DesktopIconDef kDesktopIcons[] = {
 };
 static const int kDesktopIconCount = (int)(sizeof(kDesktopIcons) / sizeof(kDesktopIcons[0]));
 
+@interface GhostMacDesktopWindow : NSWindow
+@end
+
+@implementation GhostMacDesktopWindow
+- (BOOL)canBecomeKeyWindow { return YES; }
+- (BOOL)canBecomeMainWindow { return YES; }
+@end
+
 @interface DesktopCanvasView : NSView {
     NSImage* _wallpaper;
     NSMutableArray<NSImage*>* _icons;
@@ -30,7 +38,6 @@ static const int kDesktopIconCount = (int)(sizeof(kDesktopIcons) / sizeof(kDeskt
     int _selectedDesktopIdx;
     int _lastDesktopClickIdx;
     double _lastDesktopClickTime;
-    NSString* _clockText;
     BOOL _loggedLayout;
     NSTimer* _pollTimer;
 }
@@ -67,8 +74,7 @@ static const int kDesktopIconCount = (int)(sizeof(kDesktopIcons) / sizeof(kDeskt
             [_desktopIcons addObject:ghostmac_load_icon(nil, ip)];
         }
 
-        _clockText = ghostmac_formatted_clock();
-        ghostmac_compute_dock_layout(frameRect, _clockText, &_layout);
+        ghostmac_compute_dock_layout(frameRect, &_layout);
         [self updateRunningStates:nil];
         _pollTimer = [NSTimer timerWithTimeInterval:1.0
                                             target:self
@@ -93,11 +99,6 @@ static const int kDesktopIconCount = (int)(sizeof(kDesktopIcons) / sizeof(kDeskt
             _running[i] = now;
             changed = YES;
         }
-    }
-    NSString* clk = ghostmac_formatted_clock();
-    if (![_clockText isEqualToString:clk]) {
-        _clockText = clk;
-        changed = YES;
     }
     if (changed) [self setNeedsDisplay:YES];
 }
@@ -143,7 +144,7 @@ static const int kDesktopIconCount = (int)(sizeof(kDesktopIcons) / sizeof(kDeskt
 
     for (int i = 0; i < kDesktopIconCount; i++) {
         CGFloat x = b.size.width - 136.0;
-        CGFloat y = b.size.height - 196.0 - i * 136.0;
+        CGFloat y = b.size.height - 146.0 - i * 136.0;
         NSRect slot = NSMakeRect(x, y, 108.0, 108.0);
         _desktopRects[i] = slot;
 
@@ -184,9 +185,9 @@ static const int kDesktopIconCount = (int)(sizeof(kDesktopIcons) / sizeof(kDeskt
     (void)dirtyRect;
     NSRect b = self.bounds;
     [self drawWallpaperInRect:b];
-    ghostmac_compute_dock_layout(b, _clockText, &_layout);
+    ghostmac_compute_dock_layout(b, &_layout);
     [self drawDesktopIconsInBounds:b];
-    ghostmac_draw_dock_chrome(b, _clockText, _icons, _trashIcon, _running, _hoverSlot, &_layout);
+    ghostmac_draw_dock_chrome(b, _icons, _trashIcon, _running, _hoverSlot, &_layout);
 
     if (!_loggedLayout) {
         CGFloat screenH = self.window.screen ? self.window.screen.frame.size.height : b.size.height + 22.0;
@@ -209,16 +210,12 @@ static const int kDesktopIconCount = (int)(sizeof(kDesktopIcons) / sizeof(kDeskt
     if (slot != _hoverSlot) {
         _hoverSlot = slot;
         [self setNeedsDisplay:YES];
+        [self display];
     }
 }
 
 - (void)mouseDown:(NSEvent*)event {
     NSPoint pt = [self convertPoint:event.locationInWindow fromView:nil];
-    if (NSPointInRect(pt, NSInsetRect(_layout.badgeRect, -8.0, -8.0))) {
-        ghostmac_spawn_bg("/usr/local/bin/ghostmac-switch", "next", NULL);
-        return;
-    }
-
     int slot = ghostmac_dock_hit_slot(pt, &_layout);
     if (slot >= 0) {
         const char* label = (slot == kDockAppCount) ? "Trash" : kDockApps[slot].name;
@@ -409,10 +406,10 @@ static const int kDesktopIconCount = (int)(sizeof(kDesktopIcons) / sizeof(kDeskt
     CGFloat menuH = 22.0;
     NSRect winRect = NSMakeRect(0, 0, full.size.width, full.size.height - menuH);
 
-    _window = [[NSWindow alloc] initWithContentRect:winRect
-                                          styleMask:NSWindowStyleMaskBorderless
-                                            backing:NSBackingStoreBuffered
-                                              defer:NO];
+    _window = [[GhostMacDesktopWindow alloc] initWithContentRect:winRect
+                                                       styleMask:NSWindowStyleMaskBorderless
+                                                         backing:NSBackingStoreBuffered
+                                                           defer:NO];
     _window.title = @"GhostMac Desktop";
     _window.backgroundColor = [NSColor blackColor];
     _window.opaque = YES;

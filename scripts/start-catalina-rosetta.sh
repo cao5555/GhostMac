@@ -654,7 +654,7 @@ cp -f /mnt/host/rosetta_test/catalina-wallpaper.jpg /mnt/root/usr/local/share/ca
 chmod 644 /mnt/root/usr/local/share/catalina-wallpaper.jpg 2>/dev/null || true
 (
   i=0
-  while [ \$i -lt 180 ]; do
+  while [ \$i -lt 360 ]; do
     [ -e /mnt/root/private/var/run/systemkeychaincheck.done ] || { : > /mnt/root/private/var/run/systemkeychaincheck.done; chmod 644 /mnt/root/private/var/run/systemkeychaincheck.done; }
     if [ \$i -gt 0 ] && [ \$((i % 15)) -eq 0 ]; then
       {

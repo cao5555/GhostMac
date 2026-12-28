@@ -108,23 +108,23 @@ static inline NSString* ghostmac_formatted_clock(void) {
     return [NSString stringWithFormat:@"%02d:%02d", lt.tm_hour, lt.tm_min];
 }
 
+static inline NSString* ghostmac_formatted_menubar_clock(BOOL showDate) {
+    time_t now = time(NULL);
+    struct tm lt;
+    localtime_r(&now, &lt);
+    char buf[64] = {0};
+    strftime(buf, sizeof(buf), showDate ? "%b %e  %H:%M" : "%a %H:%M", &lt);
+    return [NSString stringWithUTF8String:buf] ?: ghostmac_formatted_clock();
+}
+
 struct GhostMacDockLayout {
-    NSRect badgeRect;
     NSRect dockRect;
     NSRect iconRects[16];
     CGFloat sepX;
     NSRect trashRect;
 };
 
-static inline void ghostmac_compute_dock_layout(NSRect b, NSString* clockText, struct GhostMacDockLayout* out) {
-    NSString* badgeStr = [NSString stringWithFormat:@"%@  |  Switch App ▸", clockText ?: @"--:--"];
-    NSDictionary* badgeAttrs = @{
-        NSFontAttributeName: [NSFont monospacedDigitSystemFontOfSize:14.0 weight:NSFontWeightMedium],
-        NSForegroundColorAttributeName: [NSColor colorWithCalibratedWhite:1.0 alpha:0.95]
-    };
-    NSSize bs = [badgeStr sizeWithAttributes:badgeAttrs];
-    out->badgeRect = NSMakeRect(b.size.width - bs.width - 52.0, b.size.height - 46.0, bs.width + 32.0, 32.0);
-
+static inline void ghostmac_compute_dock_layout(NSRect b, struct GhostMacDockLayout* out) {
     const CGFloat iconSize = 96.0;
     const CGFloat spacing = 22.0;
     const CGFloat padX = 30.0;
@@ -148,7 +148,6 @@ static inline void ghostmac_compute_dock_layout(NSRect b, NSString* clockText, s
 
 static inline void ghostmac_draw_dock_chrome(
     NSRect bounds,
-    NSString* clockText,
     NSArray<NSImage*>* icons,
     NSImage* trashIcon,
     const BOOL* running,
@@ -156,21 +155,6 @@ static inline void ghostmac_draw_dock_chrome(
     const struct GhostMacDockLayout* layout
 ) {
     (void)bounds;
-    // Top-right live clock & app switcher pill
-    NSString* badgeStr = [NSString stringWithFormat:@"%@  |  Switch App ▸", clockText ?: @"--:--"];
-    NSDictionary* badgeAttrs = @{
-        NSFontAttributeName: [NSFont monospacedDigitSystemFontOfSize:14.0 weight:NSFontWeightMedium],
-        NSForegroundColorAttributeName: [NSColor colorWithCalibratedWhite:1.0 alpha:0.95]
-    };
-    NSBezierPath* badgePath = [NSBezierPath bezierPathWithRoundedRect:layout->badgeRect xRadius:12.0 yRadius:12.0];
-    [[NSColor colorWithCalibratedWhite:0.12 alpha:0.58] setFill];
-    [badgePath fill];
-    [[NSColor colorWithCalibratedWhite:1.0 alpha:0.28] setStroke];
-    badgePath.lineWidth = 1.0;
-    [badgePath stroke];
-    [badgeStr drawAtPoint:NSMakePoint(layout->badgeRect.origin.x + 16.0, layout->badgeRect.origin.y + 7.0)
-           withAttributes:badgeAttrs];
-
     // Translucent rounded Dock with ambient shadow
     [NSGraphicsContext saveGraphicsState];
     NSShadow* sh = [[NSShadow alloc] init];
