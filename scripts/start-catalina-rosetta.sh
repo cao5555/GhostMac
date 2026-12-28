@@ -249,7 +249,8 @@ for p in \\
   com.apple.colorsyncd.plist \\
   com.apple.colorsync.displayservices.plist \\
   com.apple.runningboardd.plist \\
-  com.apple.secinitd.plist; do
+  com.apple.secinitd.plist \\
+  com.apple.sysmond.plist; do
   [ -f \"/mnt/root/System/Library/LaunchDaemons/\$p\" ] && cp -f \"/mnt/root/System/Library/LaunchDaemons/\$p\" \"/tmp/ld_keep/\$p\"
 done
 mount -t tmpfs tmpfs /mnt/root/System/Library/LaunchDaemons
@@ -268,6 +269,20 @@ chmod 755 /mnt/root/var/root /mnt/root/var/root/Library /mnt/root/var/root/Libra
 : > /mnt/root/private/var/run/systemkeychaincheck.done
 chmod 644 /mnt/root/private/var/run/systemkeychaincheck.done
 rm -f /mnt/root/private/var/db/.AppleSetupDone
+if [ ! -f /mnt/root/var/root/Library/Preferences/com.apple.Terminal.plist ]; then
+  cat << 'TERMPLIST' > /mnt/root/var/root/Library/Preferences/com.apple.Terminal.plist
+<?xml version=\"1.0\" encoding=\"UTF-8\"?>
+<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">
+<plist version=\"1.0\">
+<dict>
+  <key>Shell</key>
+  <string>/bin/zsh</string>
+</dict>
+</plist>
+TERMPLIST
+  chown 0:0 /mnt/root/var/root/Library/Preferences/com.apple.Terminal.plist 2>/dev/null || true
+  chmod 644 /mnt/root/var/root/Library/Preferences/com.apple.Terminal.plist 2>/dev/null || true
+fi
 (
   i=0
   while [ \$i -lt 90 ]; do

@@ -401,10 +401,31 @@ static void* scanout_thread(void* arg) {
     return NULL;
 }
 
+static signed char ghostmac_ret_yes(void* self, void* cmd) {
+    (void)self;
+    (void)cmd;
+    return 1;
+}
+
 __attribute__((constructor))
 static void ghostmac_scanout_init(void) {
     unsetenv("DYLD_INSERT_LIBRARIES");
     fprintf(stderr, "[scanout] constructor loaded\n"); fflush(stderr);
+    void* (*fn_get_class)(const char*) = dlsym(RTLD_DEFAULT, "objc_getClass");
+    void* (*fn_sel)(const char*) = dlsym(RTLD_DEFAULT, "sel_registerName");
+    void* (*fn_cls_method)(void*, void*) = dlsym(RTLD_DEFAULT, "class_getClassMethod");
+    void* (*fn_set_imp)(void*, void*) = dlsym(RTLD_DEFAULT, "method_setImplementation");
+    if (fn_get_class && fn_sel && fn_cls_method && fn_set_imp) {
+        void* tt_cls = fn_get_class("TTApplication");
+        if (tt_cls) {
+            void* m = fn_cls_method(tt_cls, fn_sel("isRunningInInstallEnvironment"));
+            if (m) {
+                fn_set_imp(m, (void*)ghostmac_ret_yes);
+                fprintf(stderr, "[scanout] patched +[TTApplication isRunningInInstallEnvironment] -> YES\n");
+                fflush(stderr);
+            }
+        }
+    }
     pthread_t th;
     pthread_create(&th, NULL, scanout_thread, NULL);
     pthread_detach(th);
