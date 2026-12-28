@@ -197,7 +197,7 @@ index 0439473..88bf78a 100644
      return path::resolve(g, follow, host_out, guest_out, nullptr, no_link_anywhere);
    char base[path::kMax];
 diff --git a/kernel/bsd_misc.cpp b/kernel/bsd_misc.cpp
-index d35f0bc..7408a55 100644
+index d35f0bc..7f009fb 100644
 --- a/kernel/bsd_misc.cpp
 +++ b/kernel/bsd_misc.cpp
 @@ -328,7 +328,18 @@ bool misc_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
@@ -220,7 +220,17 @@ index d35f0bc..7408a55 100644
        if (pid != 1) {
          *out = Sys::fail(d::EPERM_);
          return true;
-@@ -422,6 +433,13 @@ bool misc_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
+@@ -418,10 +429,23 @@ bool misc_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
+     case B_pid_shutdown_sockets:
+       *out = Sys::ok(0);
+       return true;
++#if defined(__x86_64__)
++    case B_audit:
++    case B_auditctl:
++      *out = Sys::ok(0);
++      return true;
++#endif
+     case B_auditon: {
        // (cmd, data, length)
        const int32_t cmd = static_cast<int32_t>(a[0]);
        const uint32_t len = static_cast<uint32_t>(a[2]);
@@ -234,7 +244,7 @@ index d35f0bc..7408a55 100644
        if (cmd == 32 /*A_GETSINFO_ADDR*/) {
          if (!a[1] || len < 48) { *out = Sys::fail(d::EINVAL_); return true; }
          int32_t req = 0;
-@@ -620,6 +638,10 @@ bool misc_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
+@@ -620,6 +644,10 @@ bool misc_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
          if (euid != 0) { *out = Sys::fail(d::EPERM_); return true; }
          bool exists_any = false;
          proc::coalition_pids(cid, false, 0, nullptr, 0, &exists_any);
@@ -245,7 +255,7 @@ index d35f0bc..7408a55 100644
          *out = Sys::fail(exists_any ? d::ENOTSUP_ : d::ESRCH_);
          return true;
        }
-@@ -696,17 +718,40 @@ bool misc_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
+@@ -696,17 +724,40 @@ bool misc_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
      case B_fileport_makefd:
        *out = fileport_makefd(static_cast<uint32_t>(a[0]));
        return true;

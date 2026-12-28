@@ -29,9 +29,13 @@ pkill -f "rosetta-vz-runner" 2>/dev/null || true
 pkill -f "ghostmac_catalina_bridge" 2>/dev/null || true
 pkill -f "ikernel-debian-arm64" 2>/dev/null || true
 
-# 1. Ensure native Apple Silicon Metal gpu-host is running
+# 1. Ensure native Apple Silicon Metal gpu-host is running (restart fresh for desktop mode so log is live)
 export MACTOUCH_GPU_REGION_SHM="$ROOT_DIR/tmp/mactouch-gpu-region.bin"
 export MACTOUCH_GPU_SHM="$ROOT_DIR/tmp/mactouch-gpu-surface-ram.bin"
+if [[ "$LAUNCH_APP" == "desktop" || "$LAUNCH_APP" == "syspref" || "$LAUNCH_APP" == "calculator" || "$LAUNCH_APP" == "textedit" || "$LAUNCH_APP" == "safari" || -d "$DISK_PATH" ]]; then
+  pkill -f "ikernel-bridge/dist/bin/gpu-host" 2>/dev/null || true
+  sleep 0.5
+fi
 if ! pgrep -f "ikernel-bridge/dist/bin/gpu-host" >/dev/null 2>&1; then
   nohup "$ROOT_DIR/ikernel-bridge/dist/bin/gpu-host" --surface-ram 256 tcp:19500 \
     </dev/null >"$ROOT_DIR/logs/gpu-host-catalina.log" 2>&1 &
@@ -110,12 +114,16 @@ nohup python3 "$ROOT_DIR/tmp/ghostmac_catalina_bridge.py" "$ROOT_DIR/tmp/catalin
   </dev/null >"$ROOT_DIR/logs/catalina-tcp-bridge.log" 2>&1 &
 sleep 1
 
-# 3. Attach Catalina BaseSystem.dmg read-only
-if [[ -f "$DISK_PATH" ]]; then
+# 3. Attach Catalina image read-only, or share an extracted rootfs directory directly
+CATALINA_SHARE_DIR="/tmp/catalina_full_mnt"
+if [[ -d "$DISK_PATH" ]]; then
+  CATALINA_SHARE_DIR="$(cd "$DISK_PATH" && pwd)"
+  echo "[start-catalina-rosetta] Using rootfs directory: $CATALINA_SHARE_DIR"
+elif [[ -f "$DISK_PATH" ]]; then
   hdiutil detach /tmp/catalina_full_mnt -force >/dev/null 2>&1 || true
   hdiutil attach -readonly -nobrowse -mountpoint /tmp/catalina_full_mnt "$DISK_PATH" >/dev/null
 else
-  echo "[start-catalina-rosetta] Missing Catalina image: $DISK_PATH" >&2
+  echo "[start-catalina-rosetta] Missing Catalina image/rootfs: $DISK_PATH" >&2
   exit 1
 fi
 
@@ -128,17 +136,212 @@ if [ -f "$SCANOUT_SRC" ] && { [ ! -f "$SCANOUT_DYLIB" ] || [ "$SCANOUT_SRC" -nt 
     "$SCANOUT_SRC" -o "$SCANOUT_DYLIB" 2>/dev/null || true
 fi
 
+IS_FULL_ROOTFS=0
+[[ -d "$DISK_PATH" ]] && IS_FULL_ROOTFS=1
+
+IS_DESKTOP_MODE=0
+SESSION_APP_BIN="/System/Applications/System Preferences.app/Contents/MacOS/System Preferences"
 case "$LAUNCH_APP" in
+  desktop)
+    IS_DESKTOP_MODE=1
+    SESSION_APP_BIN="/System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal"
+    RC_APP_CMD='exec "/System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal"'
+    ;;
+  syspref)
+    IS_DESKTOP_MODE=1
+    SESSION_APP_BIN="/System/Applications/System Preferences.app/Contents/MacOS/System Preferences"
+    RC_APP_CMD='exec "/System/Applications/System Preferences.app/Contents/MacOS/System Preferences"'
+    ;;
+  calculator)
+    IS_DESKTOP_MODE="$IS_FULL_ROOTFS"
+    SESSION_APP_BIN="/System/Applications/Calculator.app/Contents/MacOS/Calculator"
+    RC_APP_CMD='exec "/System/Applications/Calculator.app/Contents/MacOS/Calculator"'
+    ;;
+  textedit)
+    IS_DESKTOP_MODE="$IS_FULL_ROOTFS"
+    SESSION_APP_BIN="/System/Applications/TextEdit.app/Contents/MacOS/TextEdit"
+    RC_APP_CMD='exec "/System/Applications/TextEdit.app/Contents/MacOS/TextEdit"'
+    ;;
+  safari)
+    IS_DESKTOP_MODE="$IS_FULL_ROOTFS"
+    SESSION_APP_BIN="/Applications/Safari.app/Contents/MacOS/Safari"
+    RC_APP_CMD='exec "/Applications/Safari.app/Contents/MacOS/Safari"'
+    ;;
   terminal)
+    IS_DESKTOP_MODE="$IS_FULL_ROOTFS"
+    SESSION_APP_BIN="/System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal"
     RC_APP_CMD='exec "/System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal"'
     ;;
   language-chooser)
     RC_APP_CMD='exec "/System/Library/CoreServices/Language Chooser.app/Contents/MacOS/Language Chooser" "/System/Installation/CDIS/macOS Utilities.app/Contents/MacOS/macOS Utilities" -ExternalLog YES -NSDisabledCharacterPaletteMenuItem YES'
     ;;
   diskutil|*)
+    SESSION_APP_BIN="/System/Applications/Utilities/Disk Utility.app/Contents/MacOS/Disk Utility"
     RC_APP_CMD='exec "/System/Applications/Utilities/Disk Utility.app/Contents/MacOS/Disk Utility"'
     ;;
 esac
+
+if [[ "$IS_DESKTOP_MODE" -eq 1 ]]; then
+  DESKTOP_PREP_SCRIPT="
+# Full macOS 10.15.7 Catalina desktop mode: keep securityd (fixed by /dev/auditsessions),
+# opendirectoryd, WindowServer (CI_ENABLE_CL_CPU=0), and hidd running.
+# Replace bare-metal disk/EFI/kext/FIPS boot tasks with /usr/bin/true inside RAM overlay only.
+for bt in /sbin/mount /sbin/fsck /usr/libexec/rootless-init /usr/libexec/endpointsecurityd /usr/libexec/cc_fips_test /usr/sbin/kextcache /usr/sbin/BootCacheControl; do
+  if [ -e \"/mnt/root\$bt\" ]; then
+    cp -f /mnt/root/usr/bin/true \"/mnt/root\$bt\"
+    chmod +x \"/mnt/root\$bt\"
+  fi
+done
+# Prune noisy bare-metal/background LaunchDaemons by mounting a fast tmpfs with only core GUI/system daemons.
+mkdir -p /tmp/ld_keep
+for p in \\
+  com.apple.WindowServer.plist \\
+  com.apple.hidd.plist \\
+  com.apple.displaypolicyd.plist \\
+  com.apple.opendirectoryd.plist \\
+  com.apple.securityd.plist \\
+  com.apple.securityd_service.plist \\
+  com.apple.security.syspolicy.plist \\
+  com.apple.configd.plist \\
+  com.apple.notifyd.plist \\
+  com.apple.syslogd.plist \\
+  com.apple.logd.plist \\
+  com.apple.distnoted.xpc.daemon.plist \\
+  com.apple.cfprefsd.xpc.daemon.plist \\
+  com.apple.coreservicesd.plist \\
+  com.apple.coreservices.launchservicesd.plist \\
+  com.apple.coreservices.appleevents.plist \\
+  com.apple.coreservices.sharedfilelistd.plist \\
+  com.apple.lsd.plist \\
+  com.apple.iconservices.iconservicesd.plist \\
+  com.apple.iconservices.iconservicesagent.plist \\
+  com.apple.bsd.dirhelper.plist \\
+  com.apple.diskarbitrationd.plist \\
+  com.apple.powerd.plist \\
+  com.apple.auditd.plist \\
+  com.apple.authd.plist \\
+  com.apple.xpc.smd.plist \\
+  com.apple.xpc.roleaccountd.plist \\
+  com.apple.colorsyncd.plist \\
+  com.apple.colorsync.displayservices.plist \\
+  com.apple.runningboardd.plist \\
+  com.apple.secinitd.plist; do
+  [ -f \"/mnt/root/System/Library/LaunchDaemons/\$p\" ] && cp -f \"/mnt/root/System/Library/LaunchDaemons/\$p\" \"/tmp/ld_keep/\$p\"
+done
+mount -t tmpfs tmpfs /mnt/root/System/Library/LaunchDaemons
+cp -f /tmp/ld_keep/*.plist /mnt/root/System/Library/LaunchDaemons/
+chown 0:0 /mnt/root/System/Library/LaunchDaemons/*.plist
+chmod 644 /mnt/root/System/Library/LaunchDaemons/*.plist
+rm -f /mnt/root/System/Library/LaunchAgents/com.apple.tccd.plist \\
+      /mnt/root/System/Library/LaunchAgents/com.apple.fontd.useragent.plist
+# Ensure /private/var/run/systemkeychaincheck.done exists even if launchd clears /var/run at boot.
+mkdir -p /mnt/root/private/var/run /mnt/root/private/var/db /mnt/root/private/tmp
+: > /mnt/root/private/var/run/systemkeychaincheck.done
+chmod 644 /mnt/root/private/var/run/systemkeychaincheck.done
+[ -f /mnt/root/private/var/db/.AppleSetupDone ] || (: > /mnt/root/private/var/db/.AppleSetupDone && chmod 644 /mnt/root/private/var/db/.AppleSetupDone)
+(
+  i=0
+  while [ \$i -lt 60 ]; do
+    [ -e /mnt/root/private/var/run/systemkeychaincheck.done ] || { : > /mnt/root/private/var/run/systemkeychaincheck.done; chmod 644 /mnt/root/private/var/run/systemkeychaincheck.done; }
+    if [ \$i -eq 15 ] || [ \$i -eq 25 ]; then
+      {
+        echo \"=== SNAPSHOT i=\$i ===\"
+        ps
+        echo \"=== /private/tmp ===\"
+        ls -la /mnt/root/private/tmp/ 2>/dev/null || true
+        echo \"=== ws.log ===\"
+        cat /mnt/root/private/tmp/ws.log 2>/dev/null || echo \"(none)\"
+        echo \"=== ghostmac_session.log ===\"
+        cat /mnt/root/private/tmp/ghostmac_session.log 2>/dev/null || echo \"(none)\"
+      } > /mnt/host/catalina-session-diag.txt 2>&1
+    fi
+    sleep 1
+    i=\$((i + 1))
+  done
+) &
+"
+  # Generate desktop WindowServer & GhostMac session LaunchDaemons from the extracted rootfs,
+  # preserving ALL original WindowServer MachServices while adding CI_ENABLE_CL_CPU=0 + OS_INSTALL=1 + RunAtLoad.
+  python3 - "$CATALINA_SHARE_DIR" "$ROOT_DIR/tmp/rosetta_test" "$SESSION_APP_BIN" << 'PLPY'
+import os, plistlib, sys
+
+src_dir, out_dir, app_bin = sys.argv[1], sys.argv[2], sys.argv[3]
+ws_src = os.path.join(src_dir, "System/Library/LaunchDaemons/com.apple.WindowServer.plist")
+if os.path.exists(ws_src):
+    with open(ws_src, "rb") as f:
+        pl = plistlib.load(f)
+    env = dict(pl.get("EnvironmentVariables", {}))
+    env.update({"CI_ENABLE_CL_CPU": "0", "DYLD_NO_FIX_PREBINDING": "1", "OS_INSTALL": "1"})
+    pl["EnvironmentVariables"] = env
+    pl["RunAtLoad"] = True
+    pl["StandardOutPath"] = "/private/tmp/ws.log"
+    pl["StandardErrorPath"] = "/private/tmp/ws.log"
+    with open(os.path.join(out_dir, "com.apple.WindowServer.desktop.plist"), "wb") as f:
+        plistlib.dump(pl, f, fmt=plistlib.FMT_XML, sort_keys=True)
+
+session_pl = {
+    "Label": "com.ghostmac.catalina.session",
+    "RunAtLoad": True,
+    "ProcessType": "Interactive",
+    "POSIXSpawnType": "App",
+    "StandardOutPath": "/private/tmp/ghostmac_session.log",
+    "StandardErrorPath": "/private/tmp/ghostmac_session.log",
+    "EnvironmentVariables": {
+        "CI_ENABLE_CL_CPU": "0",
+        "DYLD_NO_FIX_PREBINDING": "1",
+        "OS_INSTALL": "1",
+        "HOME": "/Users/darwin",
+    },
+    "ProgramArguments": [
+        "/bin/sh",
+        "-c",
+        f'echo "[session] starting {app_bin}"; sleep 4; echo "[session] exec {app_bin}"; DYLD_INSERT_LIBRARIES=/usr/local/lib/libghostmac_scanout.dylib exec "{app_bin}"',
+    ],
+}
+with open(os.path.join(out_dir, "com.ghostmac.catalina.session.plist"), "wb") as f:
+    plistlib.dump(session_pl, f, fmt=plistlib.FMT_XML, sort_keys=True)
+PLPY
+  DESKTOP_PREP_SCRIPT="$DESKTOP_PREP_SCRIPT
+if [ -f /mnt/host/rosetta_test/com.apple.WindowServer.desktop.plist ]; then
+  cp /mnt/host/rosetta_test/com.apple.WindowServer.desktop.plist /mnt/root/System/Library/LaunchDaemons/com.apple.WindowServer.plist
+  chown 0:0 /mnt/root/System/Library/LaunchDaemons/com.apple.WindowServer.plist
+  chmod 644 /mnt/root/System/Library/LaunchDaemons/com.apple.WindowServer.plist
+fi
+if [ -f /mnt/host/rosetta_test/com.ghostmac.catalina.session.plist ]; then
+  cp /mnt/host/rosetta_test/com.ghostmac.catalina.session.plist /mnt/root/System/Library/LaunchDaemons/com.ghostmac.catalina.session.plist
+  chown 0:0 /mnt/root/System/Library/LaunchDaemons/com.ghostmac.catalina.session.plist
+  chmod 644 /mnt/root/System/Library/LaunchDaemons/com.ghostmac.catalina.session.plist
+fi
+"
+else
+  DESKTOP_PREP_SCRIPT="
+# Remove hanging tccd / fontd / crash-looping securityd / opaque InstallerProgress shield in RAM overlay
+# (CoreText falls back to local fonts, launchservicesd + lsd run cleanly without securityd crash loop)
+rm -f /mnt/root/System/Library/LaunchDaemons/com.apple.tccd.system.plist \\
+      /mnt/root/System/Library/LaunchAgents/com.apple.tccd.plist \\
+      /mnt/root/System/Library/LaunchDaemons/com.apple.fontd.plist \\
+      /mnt/root/System/Library/LaunchAgents/com.apple.fontd.useragent.plist \\
+      /mnt/root/System/Library/LaunchDaemons/com.apple.securityd.plist \\
+      /mnt/root/System/Library/LaunchDaemons/com.apple.InstallerProgress.plist
+cp /mnt/host/rosetta_test/com.apple.WindowServer.plist /mnt/root/System/Library/LaunchDaemons/com.apple.WindowServer.plist
+# Replace /private/etc/rc.install in the RAM overlay so Recovery apps launch cleanly
+cat << 'RC' > /mnt/root/private/etc/rc.install
+#!/bin/sh
+exec >/private/var/log/rc_trace.log 2>&1
+export DYLD_NO_FIX_PREBINDING=1
+export CI_ENABLE_CL_CPU=0
+export HOME=/var/root
+export OS_INSTALL=1
+sleep 4
+touch /var/run/rc.install.done
+RC
+cat << RCAPP >> /mnt/root/private/etc/rc.install
+DYLD_INSERT_LIBRARIES=/usr/local/lib/libghostmac_scanout.dylib \\\\
+  $RC_APP_CMD
+RCAPP
+chmod 755 /mnt/root/private/etc/rc.install
+"
+fi
 
 # 4. Write clean guest boot script (avoids serial shell quoting issues)
 cat << EOF > "$ROOT_DIR/tmp/rosetta_test/guest-boot-catalina.sh"
@@ -181,16 +384,8 @@ chown -R 0:0 /mnt/root/Library/GPUBundles/reims-graphics.bundle
 chmod -R 755 /mnt/root/Library/GPUBundles/reims-graphics.bundle
 cp /mnt/host/rosetta_test/libghostmac_scanout.dylib /mnt/root/usr/local/lib/libghostmac_scanout.dylib 2>/dev/null || true
 chmod 755 /mnt/root/usr/local/lib/libghostmac_scanout.dylib 2>/dev/null || true
-cp /mnt/host/rosetta_test/com.apple.WindowServer.plist /mnt/root/System/Library/LaunchDaemons/com.apple.WindowServer.plist
-# Remove hanging tccd / fontd / crash-looping securityd / opaque InstallerProgress shield in RAM overlay
-# (CoreText falls back to local fonts, launchservicesd + lsd run cleanly without securityd crash loop)
-# and make dirhelper on-demand with zero throttle so WindowServer & AppKit never stall at boot
-rm -f /mnt/root/System/Library/LaunchDaemons/com.apple.tccd.system.plist \
-      /mnt/root/System/Library/LaunchAgents/com.apple.tccd.plist \
-      /mnt/root/System/Library/LaunchDaemons/com.apple.fontd.plist \
-      /mnt/root/System/Library/LaunchAgents/com.apple.fontd.useragent.plist \
-      /mnt/root/System/Library/LaunchDaemons/com.apple.securityd.plist \
-      /mnt/root/System/Library/LaunchDaemons/com.apple.InstallerProgress.plist
+# Make dirhelper on-demand with zero throttle so WindowServer & AppKit never stall at boot
+$DESKTOP_PREP_SCRIPT
 cat << 'DHPLIST' > /mnt/root/System/Library/LaunchDaemons/com.apple.bsd.dirhelper.plist
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -216,23 +411,6 @@ cat << 'DHPLIST' > /mnt/root/System/Library/LaunchDaemons/com.apple.bsd.dirhelpe
 </dict>
 </plist>
 DHPLIST
-# Replace /private/etc/rc.install in the RAM overlay so launchprogresswindow & Language Chooser.app
-# launch cleanly without stalling on pmset / preheat.sh / mountrecursive / securityd
-cat << 'RC' > /mnt/root/private/etc/rc.install
-#!/bin/sh
-exec >/private/var/log/rc_trace.log 2>&1
-export DYLD_NO_FIX_PREBINDING=1
-export CI_ENABLE_CL_CPU=0
-export HOME=/var/root
-export OS_INSTALL=1
-sleep 4
-touch /var/run/rc.install.done
-RC
-cat << RCAPP >> /mnt/root/private/etc/rc.install
-DYLD_INSERT_LIBRARIES=/usr/local/lib/libghostmac_scanout.dylib \\
-  $RC_APP_CMD
-RCAPP
-chmod 755 /mnt/root/private/etc/rc.install
 export GHOSTMAC_MODEL="$PROFILE_MODEL"
 export GHOSTMAC_CPU_BRAND="$PROFILE_CPU_BRAND"
 export GHOSTMAC_BOARD="$PROFILE_BOARD"
@@ -262,7 +440,7 @@ ulimit -n 8192 2>/dev/null || true
   --initrd "'"$ROOT_DIR"'/ikernel-bridge/linux-vm/initramfs-virt" \
   --cmdline "console=hvc0 rdinit=/bin/sh" \
   --share "'"$ROOT_DIR"'/tmp" \
-  --ro-share catalina:/tmp/catalina_full_mnt \
+  --ro-share "catalina:'"$CATALINA_SHARE_DIR"'" \
   --cpus 4 --ram-gb "'"$RAM_GB"'"
 ' </dev/null >"$ROOT_DIR/logs/catalina-rosetta-vm.log" 2>&1 &
 

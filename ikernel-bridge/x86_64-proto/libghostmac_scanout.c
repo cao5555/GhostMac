@@ -26,6 +26,7 @@ struct GhostMacPtrShm {
 
 static atomic_int g_tick_pending = 0;
 static int g_activated = 0;
+static int g_ticks = 0;
 static double g_disp_w = 3072.0;
 static double g_disp_h = 1920.0;
 
@@ -253,7 +254,8 @@ static void tick_main_ui(void* ctx) {
                 }
             }
         }
-        if (has_visible && !g_activated) {
+        g_ticks++;
+        if (app && !g_activated && (has_visible || g_ticks >= 15)) {
             g_activated = 1;
             fn_msg1_bool(app, fn_sel("activateIgnoringOtherApps:"), 1);
         }
