@@ -463,6 +463,89 @@ DYLD_INSERT_LIBRARIES=/usr/local/lib/libghostmac_scanout.dylib \\
 echo \"[ghostmac-open] Launched \${APP:-\$EXE} (PID \$!) log=\$LOG\"
 GMOPEN
 chmod 755 /mnt/root/usr/local/bin/ghostmac-open 2>/dev/null || true
+cat << 'GMSW' > /mnt/root/usr/local/bin/ghostmac-switch
+#!/bin/sh
+APPS_DIR=\"/private/tmp/ghostmac_apps\"
+FOCUS_FILE=\"/private/tmp/ghostmac_focus.txt\"
+mkdir -p \"\$APPS_DIR\"
+CUR_SEQ=0
+CUR_PID=0
+if [ -f \"\$FOCUS_FILE\" ]; then
+  read -r CUR_SEQ CUR_PID < \"\$FOCUS_FILE\" 2>/dev/null || true
+fi
+case \"\$CUR_SEQ\" in ''|*[!0-9]*) CUR_SEQ=0 ;; esac
+case \"\$CUR_PID\" in ''|*[!0-9]*) CUR_PID=0 ;; esac
+
+PIDS=\"\"
+for f in \"\$APPS_DIR\"/*; do
+  [ -f \"\$f\" ] || continue
+  p=\"\${f##*/}\"
+  case \"\$p\" in ''|*[!0-9]*) continue ;; esac
+  if kill -0 \"\$p\" 2>/dev/null; then
+    PIDS=\"\$PIDS \$p\"
+  else
+    rm -f \"\$f\"
+  fi
+done
+PIDS=\$(printf '%s\n' \$PIDS | /usr/bin/sort -n | /usr/bin/tr '\n' ' ')
+
+ARG=\"\${1:-next}\"
+if [ \"\$ARG\" = \"--list\" ]; then
+  for p in \$PIDS; do
+    nm=\$(cat \"\$APPS_DIR/\$p\" 2>/dev/null || echo \"app\")
+    if [ \"\$p\" = \"\$CUR_PID\" ]; then
+      echo \"* \$p  \$nm\"
+    else
+      echo \"  \$p  \$nm\"
+    fi
+  done
+  exit 0
+fi
+
+if [ -z \"\$(echo \$PIDS)\" ]; then
+  echo \"[ghostmac-switch] No registered GhostMac apps\" >&2
+  exit 1
+fi
+
+TARGET=\"\"
+if [ \"\$ARG\" = \"next\" ]; then
+  FIRST=\"\"
+  SEEN_CUR=0
+  for p in \$PIDS; do
+    [ -z \"\$FIRST\" ] && FIRST=\"\$p\"
+    if [ \"\$SEEN_CUR\" -eq 1 ]; then
+      TARGET=\"\$p\"
+      break
+    fi
+    [ \"\$p\" = \"\$CUR_PID\" ] && SEEN_CUR=1
+  done
+  [ -z \"\$TARGET\" ] && TARGET=\"\$FIRST\"
+else
+  case \"\$ARG\" in
+    *[!0-9]*)
+      LARG=\$(printf '%s' \"\$ARG\" | /usr/bin/tr 'A-Z' 'a-z')
+      for p in \$PIDS; do
+        nm=\$(cat \"\$APPS_DIR/\$p\" 2>/dev/null | /usr/bin/tr 'A-Z' 'a-z')
+        case \"\$nm\" in *\"\$LARG\"*) TARGET=\"\$p\"; break ;; esac
+      done
+      ;;
+    *)
+      [ -f \"\$APPS_DIR/\$ARG\" ] && TARGET=\"\$ARG\"
+      ;;
+  esac
+fi
+
+if [ -z \"\$TARGET\" ]; then
+  echo \"[ghostmac-switch] App not found: \$ARG\" >&2
+  exit 1
+fi
+NEXT_SEQ=\$((CUR_SEQ + 1))
+TMP_F=\"/private/tmp/ghostmac_focus.tmp.\$\$\"
+echo \"\$NEXT_SEQ \$TARGET\" > \"\$TMP_F\"
+mv -f \"\$TMP_F\" \"\$FOCUS_FILE\"
+echo \"[ghostmac-switch] focus -> PID \$TARGET (\$(cat \"\$APPS_DIR/\$TARGET\" 2>/dev/null || echo app)) seq=\$NEXT_SEQ\"
+GMSW
+chmod 755 /mnt/root/usr/local/bin/ghostmac-switch 2>/dev/null || true
 (
   i=0
   while [ \$i -lt 180 ]; do

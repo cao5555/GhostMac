@@ -2,15 +2,19 @@
 // Zero framework link dependencies (uses dlopen/dlsym at runtime) and clears
 // DYLD_INSERT_LIBRARIES on load so child processes (e.g. bash in Terminal.app)
 // are unaffected.
+#include <dirent.h>
 #include <dlfcn.h>
 #include <fcntl.h>
 #include <pthread.h>
+#include <signal.h>
 #include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <sys/file.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 typedef uint32_t CGDirectDisplayID;
@@ -26,11 +30,146 @@ struct GhostMacPtrShm {
 };
 
 static atomic_int g_tick_pending = 0;
+static atomic_int g_is_active_app = 0;
+static atomic_uint g_last_focus_seq = 0;
+static int g_is_scanout_owner = 0;
 static int g_activated = 0;
 static int g_ticks = 0;
 static int g_reopened = 0;
 static double g_disp_w = 3072.0;
 static double g_disp_h = 1920.0;
+static char g_app_reg_path[128] = {0};
+
+static int read_focus_file(uint32_t* out_seq, pid_t* out_pid) {
+    FILE* f = fopen("/private/tmp/ghostmac_focus.txt", "r");
+    if (!f) {
+        if (out_seq) *out_seq = 0;
+        if (out_pid) *out_pid = 0;
+        return 0;
+    }
+    unsigned int seq = 0;
+    int pid = 0;
+    int ok = (fscanf(f, "%u %d", &seq, &pid) == 2) ? 1 : 0;
+    fclose(f);
+    if (out_seq) *out_seq = (uint32_t)seq;
+    if (out_pid) *out_pid = (pid_t)pid;
+    return ok;
+}
+
+static void ghostmac_unregister_app(void) {
+    if (g_app_reg_path[0]) unlink(g_app_reg_path);
+}
+
+static void ghostmac_register_app(void) {
+    mkdir("/private/tmp/ghostmac_apps", 0777);
+    pid_t pid = getpid();
+    snprintf(g_app_reg_path, sizeof(g_app_reg_path), "/private/tmp/ghostmac_apps/%d", (int)pid);
+    FILE* f = fopen(g_app_reg_path, "w");
+    if (f) {
+        const char* pn = getprogname();
+        fprintf(f, "%s\n", (pn && pn[0]) ? pn : "app");
+        fclose(f);
+        atexit(ghostmac_unregister_app);
+    }
+}
+
+static uint32_t ghostmac_write_focus(pid_t target_pid, int record_as_self) {
+    uint32_t cur_seq = 0;
+    pid_t cur_pid = 0;
+    read_focus_file(&cur_seq, &cur_pid);
+    uint32_t next_seq = cur_seq + 1;
+    char tmp_path[128];
+    snprintf(tmp_path, sizeof(tmp_path), "/private/tmp/ghostmac_focus.tmp.%d", (int)getpid());
+    FILE* f = fopen(tmp_path, "w");
+    if (f) {
+        fprintf(f, "%u %d\n", (unsigned int)next_seq, (int)target_pid);
+        fclose(f);
+        rename(tmp_path, "/private/tmp/ghostmac_focus.txt");
+    }
+    if (record_as_self) atomic_store(&g_last_focus_seq, next_seq);
+    fprintf(stderr, "[scanout] focus -> pid=%d seq=%u\n", (int)target_pid, (unsigned int)next_seq);
+    fflush(stderr);
+    return next_seq;
+}
+
+static int cmp_pid(const void* a, const void* b) {
+    pid_t pa = *(const pid_t*)a, pb = *(const pid_t*)b;
+    return (pa > pb) - (pa < pb);
+}
+
+static void ghostmac_cycle_next_app(void) {
+    DIR* dir = opendir("/private/tmp/ghostmac_apps");
+    if (!dir) {
+        ghostmac_write_focus(getpid(), 0);
+        return;
+    }
+    pid_t pids[64];
+    int count = 0;
+    struct dirent* ent;
+    while ((ent = readdir(dir)) != NULL && count < 64) {
+        if (ent->d_name[0] < '0' || ent->d_name[0] > '9') continue;
+        char* end = NULL;
+        long p = strtol(ent->d_name, &end, 10);
+        if (!end || *end != '\0' || p <= 0) continue;
+        if (kill((pid_t)p, 0) == 0) {
+            pids[count++] = (pid_t)p;
+        } else {
+            char stale[160];
+            snprintf(stale, sizeof(stale), "/private/tmp/ghostmac_apps/%s", ent->d_name);
+            unlink(stale);
+        }
+    }
+    closedir(dir);
+    if (count == 0) {
+        ghostmac_write_focus(getpid(), 0);
+        return;
+    }
+    qsort(pids, (size_t)count, sizeof(pid_t), cmp_pid);
+    uint32_t cur_seq = 0;
+    pid_t cur_pid = 0;
+    read_focus_file(&cur_seq, &cur_pid);
+    if (cur_pid <= 0) cur_pid = getpid();
+    pid_t next_pid = pids[0];
+    for (int i = 0; i < count; i++) {
+        if (pids[i] == cur_pid) {
+            next_pid = pids[(i + 1) % count];
+            break;
+        }
+    }
+    ghostmac_write_focus(next_pid, 0);
+}
+
+static void activate_self_on_main(void* ctx) {
+    (void)ctx;
+    void* (*fn_get_class)(const char*) = dlsym(RTLD_DEFAULT, "objc_getClass");
+    void* (*fn_sel)(const char*) = dlsym(RTLD_DEFAULT, "sel_registerName");
+    void* (*fn_msg0)(void*, void*) = dlsym(RTLD_DEFAULT, "objc_msgSend");
+    signed char (*fn_msg0_b)(void*, void*) = dlsym(RTLD_DEFAULT, "objc_msgSend");
+    void (*fn_msg1_bool)(void*, void*, signed char) = dlsym(RTLD_DEFAULT, "objc_msgSend");
+    void (*fn_msg1_obj)(void*, void*, void*) = dlsym(RTLD_DEFAULT, "objc_msgSend");
+    void* (*fn_msg1_idx)(void*, void*, unsigned long) = dlsym(RTLD_DEFAULT, "objc_msgSend");
+    unsigned long (*fn_msg0_ul)(void*, void*) = dlsym(RTLD_DEFAULT, "objc_msgSend");
+    if (!fn_get_class || !fn_sel || !fn_msg0 || !fn_msg0_b || !fn_msg1_bool || !fn_msg1_idx || !fn_msg0_ul) return;
+    void* cls = fn_get_class("NSApplication");
+    void* app = cls ? fn_msg0(cls, fn_sel("sharedApplication")) : NULL;
+    if (!app) return;
+    fn_msg1_bool(app, fn_sel("activateIgnoringOtherApps:"), 1);
+    void* wins = fn_msg0(app, fn_sel("windows"));
+    unsigned long n = wins ? fn_msg0_ul(wins, fn_sel("count")) : 0;
+    void* sel_idx = fn_sel("objectAtIndex:");
+    void* sel_vis = fn_sel("isVisible");
+    for (unsigned long i = 0; i < n; i++) {
+        void* w = fn_msg1_idx(wins, sel_idx, i);
+        if (w && fn_msg0_b(w, sel_vis)) {
+            if (fn_msg1_obj) fn_msg1_obj(w, fn_sel("makeKeyAndOrderFront:"), NULL);
+            fn_msg0(w, fn_sel("orderFrontRegardless"));
+            fn_msg0(w, fn_sel("display"));
+        }
+    }
+    atomic_store(&g_is_active_app, 1);
+    fprintf(stderr, "[scanout] activated self by focus request (pid=%d)\n", (int)getpid());
+    fflush(stderr);
+}
 
 struct MouseDispatch {
     uint32_t ev_type;  // 1=LDown, 2=LUp, 3=RDown, 4=RUp, 5=Move, 6=LDrag, 7=RDrag
@@ -62,7 +201,11 @@ static void dispatch_mouse_on_main(void* ctx) {
         void* app_cls = fn_get_class("NSApplication");
         void* ev_cls = fn_get_class("NSEvent");
         void* app = app_cls ? fn_msg0(app_cls, fn_sel("sharedApplication")) : NULL;
-        void* wins = app ? fn_msg0(app, fn_sel("windows")) : NULL;
+        if (!app || !fn_msg0_b(app, fn_sel("isActive"))) {
+            free(md);
+            return;
+        }
+        void* wins = fn_msg0(app, fn_sel("windows"));
         unsigned long n = wins ? fn_msg0_ul(wins, fn_sel("count")) : 0;
         double scr_h = g_disp_h;
         void* scr_cls = fn_get_class("NSScreen");
@@ -155,17 +298,19 @@ static void* pointer_thread(void* arg) {
     void* cf = dlopen("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation", RTLD_LAZY | RTLD_GLOBAL);
     void (*fn_cf_rel)(void*) = cf ? dlsym(cf, "CFRelease") : NULL;
     if (!fn_warp) return NULL;
-    if (fn_suppress) {
-        fn_suppress(NULL, 0.0);
-        if (fn_ev_src) {
-            void* src = fn_ev_src(1);
-            if (src) {
-                fn_suppress(src, 0.0);
-                if (fn_cf_rel) fn_cf_rel(src);
+    if (g_is_scanout_owner) {
+        if (fn_suppress) {
+            fn_suppress(NULL, 0.0);
+            if (fn_ev_src) {
+                void* src = fn_ev_src(1);
+                if (src) {
+                    fn_suppress(src, 0.0);
+                    if (fn_cf_rel) fn_cf_rel(src);
+                }
             }
         }
+        if (fn_assoc) fn_assoc(1);
     }
-    if (fn_assoc) fn_assoc(1);
 
     struct GhostMacPtrShm* shm = NULL;
     uint32_t last_seq = 0;
@@ -192,7 +337,7 @@ static void* pointer_thread(void* arg) {
             double x = shm->x < 0.0f ? 0.0 : (shm->x > 1.0f ? 1.0 : shm->x);
             double y = shm->y < 0.0f ? 0.0 : (shm->y > 1.0f ? 1.0 : shm->y);
             CGPoint pt = {x * g_disp_w, y * g_disp_h};
-            if (x != last_x || y != last_y) {
+            if (g_is_scanout_owner && (x != last_x || y != last_y)) {
                 last_x = x; last_y = y;
                 fn_warp(pt);
                 if (fn_assoc) fn_assoc(1);
@@ -205,7 +350,12 @@ static void* pointer_thread(void* arg) {
             else if (btns & 1) ev_type = 6;                        // LeftMouseDragged
             else if (btns & 2) ev_type = 7;                        // RightMouseDragged
             last_btns = btns;
-            if (ev_type != 5 && fn_dispatch_async_f && main_q) {
+            // Top-right hot corner click cycles focus across all registered live Catalina apps
+            if (g_is_scanout_owner && ev_type == 1 && x >= 0.94 && y <= 0.025) {
+                ghostmac_cycle_next_app();
+                continue;
+            }
+            if (ev_type != 5 && atomic_load(&g_is_active_app) && fn_dispatch_async_f && main_q) {
                 struct MouseDispatch* md = (struct MouseDispatch*)malloc(sizeof(*md));
                 if (md) {
                     md->ev_type = ev_type;
@@ -216,7 +366,7 @@ static void* pointer_thread(void* arg) {
                 }
             }
         }
-        usleep(2000);
+        usleep((g_is_scanout_owner || atomic_load(&g_is_active_app)) ? 4000 : 25000);
     }
     return NULL;
 }
@@ -257,9 +407,14 @@ static void tick_main_ui(void* ctx) {
             }
         }
         g_ticks++;
+        if (app) {
+            atomic_store(&g_is_active_app, fn_msg0_b(app, fn_sel("isActive")) ? 1 : 0);
+        }
         if (app && !g_activated && (has_visible || g_ticks >= 15)) {
             g_activated = 1;
             fn_msg1_bool(app, fn_sel("activateIgnoringOtherApps:"), 1);
+            atomic_store(&g_is_active_app, 1);
+            ghostmac_write_focus(getpid(), 1);
         }
         if (app && (g_ticks == 15 || g_ticks == 25 || g_ticks == 35)) {
             const char* (*fn_cls_name)(void*) = dlsym(RTLD_DEFAULT, "object_getClassName");
@@ -364,15 +519,23 @@ static void* scanout_thread(void* arg) {
 
     int lock_fd = open("/private/tmp/ghostmac_scanout.lock", O_CREAT | O_RDWR, 0666);
     int is_scanout_owner = (lock_fd >= 0 && flock(lock_fd, LOCK_EX | LOCK_NB) == 0) ? 1 : 0;
+    g_is_scanout_owner = is_scanout_owner;
     if (!is_scanout_owner && lock_fd >= 0) {
         close(lock_fd);
         lock_fd = -1;
     }
-    fprintf(stderr, "[scanout] role=%s\n", is_scanout_owner ? "primary-owner" : "secondary-app");
+    ghostmac_register_app();
+    {
+        uint32_t init_seq = 0;
+        pid_t init_pid = 0;
+        read_focus_file(&init_seq, &init_pid);
+        atomic_store(&g_last_focus_seq, init_seq);
+    }
+    fprintf(stderr, "[scanout] role=%s pid=%d\n", is_scanout_owner ? "primary-owner" : "secondary-app", (int)getpid());
     fflush(stderr);
 
     if (is_scanout_owner) {
-        // primary owner runs full scanout loop + pointer_thread
+        // primary owner runs continuous scanout loop
     }
     uint32_t (*fn_cid)(void) = dlsym(RTLD_DEFAULT, "CGSMainConnectionID");
     if (!fn_cid) fn_cid = dlsym(RTLD_DEFAULT, "SLSMainConnectionID");
@@ -388,26 +551,33 @@ static void* scanout_thread(void* arg) {
 
     g_disp_w = (double)fn_w(d);
     g_disp_h = (double)fn_h(d);
-    if (is_scanout_owner) {
-        pthread_t pth;
-        if (pthread_create(&pth, NULL, pointer_thread, cg) == 0) pthread_detach(pth);
-    }
+    pthread_t pth;
+    if (pthread_create(&pth, NULL, pointer_thread, cg) == 0) pthread_detach(pth);
 
     CGRect bounds = {{0.0, 0.0}, {g_disp_w, g_disp_h}};
-    int flushed_20 = 0, flushed_40 = 0;
+    pid_t my_pid = getpid();
     for (int iter = 0;; iter++) {
+        uint32_t fseq = 0;
+        pid_t fpid = 0;
+        if (read_focus_file(&fseq, &fpid)) {
+            uint32_t seen = atomic_load(&g_last_focus_seq);
+            if (fseq != seen) {
+                atomic_store(&g_last_focus_seq, fseq);
+                if (fpid == my_pid && fn_dispatch_async_f && main_q) {
+                    fn_dispatch_async_f(main_q, NULL, activate_self_on_main);
+                }
+            }
+        }
+        // Catalina TCC restricts CGWindowListCreateImage to the Menu Bar + calling process's windows,
+        // so strictly the currently focused app runs scanout (zero overwrites, zero extra CPU).
+        int is_focused = (fpid > 0) ? (fpid == my_pid) : is_scanout_owner;
         if (fn_dispatch_async_f && main_q && (g_activated || (iter % 5) == 4)) {
             int expected = 0;
             if (atomic_compare_exchange_strong(&g_tick_pending, &expected, 1)) {
                 fn_dispatch_async_f(main_q, NULL, tick_main_ui);
             }
         }
-        int do_flush = is_scanout_owner;
-        if (!is_scanout_owner) {
-            if (!flushed_20 && g_ticks >= 20) { flushed_20 = 1; do_flush = 1; }
-            else if (!flushed_40 && g_ticks >= 40) { flushed_40 = 1; do_flush = 1; }
-        }
-        if (do_flush) {
+        if (is_focused) {
             void* img = fn_wlist(bounds, 1u /* kCGWindowListOptionOnScreenOnly */, 0u, 0u);
             if (!img && fn_disp_img) img = fn_disp_img(d);
             if (img) {
@@ -419,11 +589,7 @@ static void* scanout_thread(void* arg) {
                 fn_img_rel(img);
             }
         }
-        if (is_scanout_owner) {
-            usleep(120000);  // ~8 FPS live scanout & displayIfNeeded flush without starving Rosetta startup
-        } else {
-            usleep(g_ticks < 45 ? 120000 : 500000);
-        }
+        usleep(is_focused ? 120000 : 180000);
     }
     return NULL;
 }
