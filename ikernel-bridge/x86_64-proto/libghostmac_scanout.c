@@ -17,6 +17,10 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+extern void* ghostmac_backdrop_window(void);
+extern void ghostmac_backdrop_ensure(void);
+extern int ghostmac_backdrop_handle_click(double cg_x, double cg_y);
+
 typedef uint32_t CGDirectDisplayID;
 typedef struct { double x, y; } CGPoint;
 typedef struct { double width, height; } CGSize;
@@ -183,18 +187,22 @@ static void activate_self_on_main(void* ctx) {
     void* app = cls ? fn_msg0(cls, fn_sel("sharedApplication")) : NULL;
     if (!app) return;
     fn_msg1_bool(app, fn_sel("activateIgnoringOtherApps:"), 1);
+    ghostmac_backdrop_ensure();
+    void* backdrop = ghostmac_backdrop_window();
+    if (backdrop) fn_msg1_obj(backdrop, fn_sel("orderBack:"), NULL);
     void* wins = fn_msg0(app, fn_sel("windows"));
     unsigned long n = wins ? fn_msg0_ul(wins, fn_sel("count")) : 0;
     void* sel_idx = fn_sel("objectAtIndex:");
     void* sel_vis = fn_sel("isVisible");
     for (unsigned long i = 0; i < n; i++) {
         void* w = fn_msg1_idx(wins, sel_idx, i);
-        if (w && fn_msg0_b(w, sel_vis)) {
+        if (w && w != backdrop && fn_msg0_b(w, sel_vis)) {
             if (fn_msg1_obj) fn_msg1_obj(w, fn_sel("makeKeyAndOrderFront:"), NULL);
             fn_msg0(w, fn_sel("orderFrontRegardless"));
             fn_msg0(w, fn_sel("display"));
         }
     }
+    if (backdrop && fn_msg1_obj) fn_msg1_obj(backdrop, fn_sel("orderBack:"), NULL);
     atomic_store(&g_is_active_app, 1);
     fprintf(stderr, "[scanout] activated self by focus request (pid=%d)\n", (int)getpid());
     fflush(stderr);
@@ -254,12 +262,13 @@ static void dispatch_mouse_item(const struct MouseDispatch* md) {
 
         void* hit_win = NULL;
         CGRect hit_frame = {{0, 0}, {0, 0}};
+        void* backdrop = ghostmac_backdrop_window();
         void* sel_vis = fn_sel("isVisible");
         void* sel_idx = fn_sel("objectAtIndex:");
         void* sel_frame = fn_sel("frame");
         for (unsigned long i = n; i > 0; i--) {
             void* w = fn_msg1_idx(wins, sel_idx, i - 1);
-            if (!w || !fn_msg0_b(w, sel_vis)) continue;
+            if (!w || w == backdrop || !fn_msg0_b(w, sel_vis)) continue;
             CGRect f = fn_frame(w, sel_frame);
             if (ns_x >= f.origin.x && ns_x <= f.origin.x + f.size.width &&
                 ns_y >= f.origin.y && ns_y <= f.origin.y + f.size.height) {
@@ -278,13 +287,30 @@ static void dispatch_mouse_item(const struct MouseDispatch* md) {
                 return;
             }
         }
+        if (!hit_win && md->ev_type == 1 /* LeftMouseDown */) {
+            if (ghostmac_backdrop_handle_click(md->cg_x, md->cg_y)) {
+                fprintf(stderr, "[scanout] click hit=backdrop (%.1f,%.1f) ev=%d\n",
+                        md->cg_x, md->cg_y, (int)md->ev_num);
+                fflush(stderr);
+                return;
+            }
+        }
         if (!hit_win && app) {
-            hit_win = fn_msg0(app, fn_sel("keyWindow"));
-            if (hit_win) hit_frame = fn_frame(hit_win, sel_frame);
+            void* kw = fn_msg0(app, fn_sel("keyWindow"));
+            if (kw && kw != backdrop) {
+                hit_win = kw;
+                hit_frame = fn_frame(hit_win, sel_frame);
+            }
         }
         if (hit_win && ev_cls) {
             long wnum = fn_msg0_l(hit_win, fn_sel("windowNumber"));
             CGPoint loc = {ns_x - hit_frame.origin.x, ns_y - hit_frame.origin.y};
+            if (md->ev_type == 1 /* LeftMouseDown */) {
+                const char* (*fn_cls_name)(void*) = dlsym(RTLD_DEFAULT, "object_getClassName");
+                fprintf(stderr, "[scanout] click hit=%s wnum=%ld loc=(%.1f,%.1f) ev=%d\n",
+                        fn_cls_name ? fn_cls_name(hit_win) : "?", wnum, loc.x, loc.y, (int)md->ev_num);
+                fflush(stderr);
+            }
             double ts = 0.0;
             void* pi_cls = fn_get_class("NSProcessInfo");
             if (pi_cls) {
@@ -378,7 +404,7 @@ static void* pointer_thread(void* arg) {
     struct GhostMacPtrShm* shm = NULL;
     uint32_t last_seq = 0;
     uint32_t last_btns = 0;
-    int32_t ev_num = 1;
+    int32_t ev_num = 0;
     double last_x = -1.0, last_y = -1.0;
     for (;;) {
         if (!shm) {
@@ -419,11 +445,12 @@ static void* pointer_thread(void* arg) {
                 continue;
             }
             if (ev_type != 5 && atomic_load(&g_is_active_app)) {
+                if (ev_type == 1 || ev_type == 3) ev_num++;
                 struct MouseDispatch item;
                 item.ev_type = ev_type;
                 item.cg_x = pt.x;
                 item.cg_y = pt.y;
-                item.ev_num = ev_num++;
+                item.ev_num = ev_num;
                 if (g_mouse_src && g_main_rl && g_fn_src_signal && g_fn_rl_wakeup) {
                     pthread_mutex_lock(&g_mouse_q_lock);
                     int next_h = (g_mouse_q_head + 1) % 64;
@@ -469,10 +496,11 @@ static void tick_main_ui(void* ctx) {
         void* sel_snd = fn_sel("setNeedsDisplay:");
         void* sel_resp = fn_sel("respondsToSelector:");
         signed char (*fn_resp)(void*, void*, void*) = dlsym(RTLD_DEFAULT, "objc_msgSend");
+        void* backdrop = ghostmac_backdrop_window();
         int has_visible = 0;
         for (unsigned long i = 0; i < n; i++) {
             void* w = fn_msg1_idx(wins, sel_idx, i);
-            if (w && fn_msg0_b(w, sel_vis)) {
+            if (w && w != backdrop && fn_msg0_b(w, sel_vis)) {
                 has_visible = 1;
                 if (g_activated) {
                     void* fr = fn_msg0(w, sel_fr);
@@ -481,6 +509,14 @@ static void tick_main_ui(void* ctx) {
                     }
                     fn_msg0(w, sel_disp);
                 }
+            }
+        }
+        if (g_activated && has_visible) {
+            ghostmac_backdrop_ensure();
+            backdrop = ghostmac_backdrop_window();
+            if (backdrop) {
+                void (*fn_msg1_obj)(void*, void*, void*) = dlsym(RTLD_DEFAULT, "objc_msgSend");
+                if (fn_msg1_obj) fn_msg1_obj(backdrop, fn_sel("orderBack:"), NULL);
             }
         }
         g_ticks++;
@@ -536,7 +572,7 @@ static void tick_main_ui(void* ctx) {
                 void* sel_wnum = fn_sel("windowNumber");
                 for (unsigned long i = 0; i < n && i < 8; i++) {
                     void* w = fn_msg1_idx(wins, sel_idx, i);
-                    if (!w) continue;
+                    if (!w || w == backdrop) continue;
                     int vis = fn_msg0_b(w, sel_vis) ? 1 : 0;
                     int spc = fn_msg0_b(w, sel_space) ? 1 : 0;
                     int key = fn_msg0_b(w, sel_key) ? 1 : 0;

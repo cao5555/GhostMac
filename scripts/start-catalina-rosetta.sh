@@ -251,21 +251,22 @@ else
   exit 1
 fi
 
-# 4a. Compile zero-dep x86_64 in-process scanout helper dylib if missing or outdated
+# 4a. Compile x86_64 in-process scanout + Catalina wallpaper/Dock backdrop dylib if missing or outdated
 SCANOUT_SRC="$ROOT_DIR/ikernel-bridge/x86_64-proto/libghostmac_scanout.c"
+BACKDROP_SRC="$ROOT_DIR/ikernel-bridge/x86_64-proto/libghostmac_backdrop.m"
 SCANOUT_DYLIB="$ROOT_DIR/tmp/rosetta_test/libghostmac_scanout.dylib"
-if [ -f "$SCANOUT_SRC" ] && { [ ! -f "$SCANOUT_DYLIB" ] || [ "$SCANOUT_SRC" -nt "$SCANOUT_DYLIB" ]; }; then
-  clang -arch x86_64 -mmacosx-version-min=10.15 -O2 -dynamiclib \
+if [ -f "$SCANOUT_SRC" ] && [ -f "$BACKDROP_SRC" ] && { [ ! -f "$SCANOUT_DYLIB" ] || [ "$SCANOUT_SRC" -nt "$SCANOUT_DYLIB" ] || [ "$BACKDROP_SRC" -nt "$SCANOUT_DYLIB" ]; }; then
+  clang -arch x86_64 -mmacosx-version-min=10.15 -O2 -Wall -dynamiclib -fobjc-arc -framework Cocoa \
     -install_name /usr/local/lib/libghostmac_scanout.dylib \
-    "$SCANOUT_SRC" -o "$SCANOUT_DYLIB" 2>/dev/null || true
+    "$SCANOUT_SRC" "$BACKDROP_SRC" -o "$SCANOUT_DYLIB"
 fi
 
 # 4b. Compile native open-source Catalina Desktop & Dock launcher (zero DSMOS) + convert Catalina wallpaper once
 LAUNCHER_SRC="$ROOT_DIR/ikernel-bridge/x86_64-proto/ghostmac_launcher.m"
 LAUNCHER_BIN="$ROOT_DIR/tmp/rosetta_test/ghostmac-launcher"
 if [ -f "$LAUNCHER_SRC" ] && { [ ! -f "$LAUNCHER_BIN" ] || [ "$LAUNCHER_SRC" -nt "$LAUNCHER_BIN" ]; }; then
-  clang -arch x86_64 -mmacosx-version-min=10.15 -O2 -fobjc-arc -framework Cocoa \
-    "$LAUNCHER_SRC" -o "$LAUNCHER_BIN" 2>/dev/null || true
+  clang -arch x86_64 -mmacosx-version-min=10.15 -O2 -Wall -fobjc-arc -framework Cocoa \
+    "$LAUNCHER_SRC" -o "$LAUNCHER_BIN"
 fi
 WALLPAPER_JPG="$ROOT_DIR/tmp/rosetta_test/catalina-wallpaper.jpg"
 if [ ! -f "$WALLPAPER_JPG" ] && [ -d "$CATALINA_SHARE_DIR/System/Library/Desktop Pictures" ]; then
@@ -274,10 +275,13 @@ if [ ! -f "$WALLPAPER_JPG" ] && [ -d "$CATALINA_SHARE_DIR/System/Library/Desktop
     "$CATALINA_SHARE_DIR/System/Library/Desktop Pictures/Catalina Sunset.heic" \
     "$CATALINA_SHARE_DIR/System/Library/Desktop Pictures/High Sierra.jpg"; do
     if [ -f "$wsrc" ]; then
-      sips -s format jpeg -s formatOptions 82 -Z 3072 "$wsrc" --out "$WALLPAPER_JPG" >/dev/null 2>&1 && break || true
+      sips -s format jpeg -s formatOptions 82 -Z 1920 "$wsrc" --out "$WALLPAPER_JPG" >/dev/null 2>&1 && break || true
     fi
   done
 fi
+
+HOST_TZ="$(readlink /etc/localtime 2>/dev/null | sed 's|.*/zoneinfo/||' || echo UTC)"
+[ -n "$HOST_TZ" ] || HOST_TZ="UTC"
 
 IS_FULL_ROOTFS=0
 [[ -d "$DISK_PATH" ]] && IS_FULL_ROOTFS=1
@@ -287,8 +291,8 @@ SESSION_APP_BIN="/System/Applications/System Preferences.app/Contents/MacOS/Syst
 case "$LAUNCH_APP" in
   desktop)
     IS_DESKTOP_MODE=1
-    SESSION_APP_BIN="/usr/local/bin/ghostmac-launcher"
-    RC_APP_CMD='exec "/usr/local/bin/ghostmac-launcher"'
+    SESSION_APP_BIN="/System/Library/CoreServices/GhostMac Desktop.app/Contents/MacOS/GhostMac Desktop"
+    RC_APP_CMD='exec "/System/Library/CoreServices/GhostMac Desktop.app/Contents/MacOS/GhostMac Desktop"'
     ;;
   syspref)
     IS_DESKTOP_MODE=1
@@ -485,7 +489,7 @@ else
 fi
 LOG=\"/private/tmp/ghostmac_app_\$\$.log\"
 DYLD_INSERT_LIBRARIES=/usr/local/lib/libghostmac_scanout.dylib \\
-  CI_ENABLE_CL_CPU=0 XTYPE_IGNORE_SERVER=1 OS_INSTALL=1 HOME=/var/root \\
+  CI_ENABLE_CL_CPU=0 XTYPE_IGNORE_SERVER=1 OS_INSTALL=1 HOME=/var/root TZ=\"$HOST_TZ\" \\
   \"\$EXE\" \"\$@\" >\"\$LOG\" 2>&1 &
 echo \"[ghostmac-open] Launched \${APP:-\$EXE} (PID \$!) log=\$LOG\"
 GMOPEN
@@ -573,9 +577,37 @@ mv -f \"\$TMP_F\" \"\$FOCUS_FILE\"
 echo \"[ghostmac-switch] focus -> PID \$TARGET (\$(cat \"\$APPS_DIR/\$TARGET\" 2>/dev/null || echo app)) seq=\$NEXT_SEQ\"
 GMSW
 chmod 755 /mnt/root/usr/local/bin/ghostmac-switch 2>/dev/null || true
-mkdir -p /mnt/root/usr/local/share
-cp -f /mnt/host/rosetta_test/ghostmac-launcher /mnt/root/usr/local/bin/ghostmac-launcher 2>/dev/null || true
-chmod 755 /mnt/root/usr/local/bin/ghostmac-launcher 2>/dev/null || true
+mkdir -p /mnt/root/usr/local/share \"/mnt/root/System/Library/CoreServices/GhostMac Desktop.app/Contents/MacOS\"
+cp -f /mnt/host/rosetta_test/ghostmac-launcher \"/mnt/root/System/Library/CoreServices/GhostMac Desktop.app/Contents/MacOS/GhostMac Desktop\" 2>/dev/null || true
+chmod 755 \"/mnt/root/System/Library/CoreServices/GhostMac Desktop.app/Contents/MacOS/GhostMac Desktop\" 2>/dev/null || true
+cat << 'DTPLIST' > \"/mnt/root/System/Library/CoreServices/GhostMac Desktop.app/Contents/Info.plist\"
+<?xml version=\"1.0\" encoding=\"UTF-8\"?>
+<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">
+<plist version=\"1.0\">
+<dict>
+  <key>CFBundleName</key>
+  <string>Desktop</string>
+  <key>CFBundleDisplayName</key>
+  <string>Desktop</string>
+  <key>CFBundleExecutable</key>
+  <string>GhostMac Desktop</string>
+  <key>CFBundleIdentifier</key>
+  <string>com.ghostmac.Desktop</string>
+  <key>CFBundlePackageType</key>
+  <string>APPL</string>
+  <key>CFBundleVersion</key>
+  <string>1.0</string>
+  <key>CFBundleShortVersionString</key>
+  <string>1.0</string>
+  <key>LSMinimumSystemVersion</key>
+  <string>10.15</string>
+  <key>NSHighResolutionCapable</key>
+  <true/>
+</dict>
+</plist>
+DTPLIST
+chmod 644 \"/mnt/root/System/Library/CoreServices/GhostMac Desktop.app/Contents/Info.plist\" 2>/dev/null || true
+ln -sf \"/System/Library/CoreServices/GhostMac Desktop.app/Contents/MacOS/GhostMac Desktop\" /mnt/root/usr/local/bin/ghostmac-launcher 2>/dev/null || true
 cp -f /mnt/host/rosetta_test/catalina-wallpaper.jpg /mnt/root/usr/local/share/catalina-wallpaper.jpg 2>/dev/null || true
 chmod 644 /mnt/root/usr/local/share/catalina-wallpaper.jpg 2>/dev/null || true
 (
@@ -606,10 +638,10 @@ chmod 644 /mnt/root/usr/local/share/catalina-wallpaper.jpg 2>/dev/null || true
 "
   # Generate desktop WindowServer & GhostMac session LaunchDaemons from the extracted rootfs,
   # preserving ALL original WindowServer MachServices while adding CI_ENABLE_CL_CPU=0 + OS_INSTALL=1 + RunAtLoad.
-  python3 - "$CATALINA_SHARE_DIR" "$ROOT_DIR/tmp/rosetta_test" "$SESSION_APP_BIN" << 'PLPY'
+  python3 - "$CATALINA_SHARE_DIR" "$ROOT_DIR/tmp/rosetta_test" "$SESSION_APP_BIN" "$HOST_TZ" << 'PLPY'
 import os, plistlib, sys
 
-src_dir, out_dir, app_bin = sys.argv[1], sys.argv[2], sys.argv[3]
+src_dir, out_dir, app_bin, host_tz = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
 ws_src = os.path.join(src_dir, "System/Library/LaunchDaemons/com.apple.WindowServer.plist")
 if os.path.exists(ws_src):
     with open(ws_src, "rb") as f:
@@ -638,6 +670,7 @@ session_pl = {
         "OS_INSTALL": "1",
         "XTYPE_IGNORE_SERVER": "1",
         "HOME": "/var/root",
+        "TZ": host_tz,
     },
     "ProgramArguments": [
         "/bin/sh",

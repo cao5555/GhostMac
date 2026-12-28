@@ -185,3 +185,20 @@ Native ARM64 macOS gpu-host (KosmicKrisp -> Apple Silicon Metal) + GhostMac.app
     - Booted directly into Catalina Island Desktop + translucent Dock + live clock pill **`06:38 | Switch App ▸`**.
     - Launched `Activity Monitor` from Dock (`CPU` tab: `System: 11.38%`, `User: 10.50%`, `Idle: 78.12%`, `Threads: 215`), then **clicked native `Memory` tab** and switched live to **`Memory` view** (live green `MEMORY PRESSURE` graph, `App Memory: 2.10 GB`, `Wired Memory: 79.7 MB`, `Cached Files: 356.4 MB`, `Swap Used: 0 bytes`).
     - Note: `System Preferences` icon grid `General` click still stayed on overview grid (likely requires `NSWindow` direct click or double-click / accessibility probe in M4.31).
+- **M4.31 (Completed — Persistent Wallpaper & Interactive Dock Across All Apps, ` Desktop` Bundle, Local Timezone & `eventNumber` Fix)**:
+  - **Root cause of black background behind running apps**: With `tccd` disabled, Catalina `WindowServer` restricts `CGWindowListCreateImage` to the Menu Bar + the **calling process's own windows**.
+  - **In-process backdrop overlay (`ikernel-bridge/x86_64-proto/libghostmac_backdrop.m` + `libghostmac_scanout.c`)**:
+    - Built a borderless, non-key, non-main `level = -1` (`ignoresMouseEvents = YES`) `GhostMacBackdropWindow` inside `libghostmac_scanout.dylib` (skipped automatically for `GhostMac Desktop.app` and non-AppKit processes).
+    - Renders the Catalina Island wallpaper (1920px cached JPEG for fast per-app load), translucent 9-icon Dock (`CFBundleIconFile` `.icns` incl. `Script Editor`), live 1s-polled running-app dots (`/private/tmp/ghostmac_apps/` on `NSRunLoopCommonModes`), and clickable `HH:MM | Switch App ▸` clock pill behind every unsandboxed Catalina app window.
+    - Updated `libghostmac_scanout.c` to exclude the backdrop window from hit-testing/visibility/ordering loops, keep it ordered behind normal windows, route unmatched `LeftMouseDown` clicks to `ghostmac_backdrop_handle_click`, and increment `ev_num` **only** on `MouseDown` (`ev_type == 1 || ev_type == 3`) so `Down`/`Drag`/`Up` share a matching `eventNumber`.
+  - **App bundle & host timezone (`scripts/start-catalina-rosetta.sh`)**:
+    - Compiled `libghostmac_scanout.dylib` from both `libghostmac_scanout.c` and `libghostmac_backdrop.m` (`-Wall -fobjc-arc -framework Cocoa`, zero warnings).
+    - Packaged `ghostmac-launcher` inside `/System/Library/CoreServices/GhostMac Desktop.app` (`CFBundleName = Desktop`, `CFBundleIdentifier = com.ghostmac.Desktop`), keeping `/usr/local/bin/ghostmac-launcher` as a symlink so the Menu Bar displays **` Desktop`**.
+    - Passed the host's IANA timezone (`TZ`) into both `com.ghostmac.catalina.session.plist` and `ghostmac-open`.
+    - Updated `docs/assets/catalina-desktop-dock.png` and added `docs/assets/catalina-syspref-wallpaper.png`.
+  - **Verified Live at `3072×1920` (default boot without `--app`, zero crashes)**:
+    - Default boot showed **` Desktop`**, host local clock **`22:47 | Switch App ▸`**, 1920px Catalina Island wallpaper, and all 9 authentic Dock icons incl. `Script Editor`.
+    - Clicking Dock **`System Preferences`** launched `System Preferences.app` **floating over the full Catalina wallpaper & Dock** with **1 running dot** lit and **` System Preferences`** Menu Bar.
+    - Clicking **`Terminal`** on `System Preferences`'s backdrop Dock launched `Terminal — bash — 80×24` floating over wallpaper & Dock with **2 running dots** lit; `sw_vers` returned `Mac OS X 10.15.7 / 19H15`.
+    - Clicking **`Activity Monitor`** on `Terminal`'s backdrop Dock launched `Activity Monitor` floating over wallpaper & Dock with **3 running dots** lit and live `sysmond` CPU telemetry (`System: 9.90%`, `User: 12.38%`, `Idle: 77.73%`, `Threads: 244`).
+    - Note: `System Preferences` `General` icon click hit `NSKVONotifying_NSPrefWindow` (`loc=(46.5,366.6) ev=1`) with matched `eventNumber`, yet remained on the overview grid (to investigate hover/tracking rect or accessibility activation in a follow-up).
