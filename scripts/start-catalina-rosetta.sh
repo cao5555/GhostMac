@@ -258,15 +258,16 @@ chown 0:0 /mnt/root/System/Library/LaunchDaemons/*.plist
 chmod 644 /mnt/root/System/Library/LaunchDaemons/*.plist
 rm -f /mnt/root/System/Library/LaunchAgents/com.apple.tccd.plist \\
       /mnt/root/System/Library/LaunchAgents/com.apple.fontd.useragent.plist
-# Ensure SkyLight sees /System/Installation, plus systemkeychaincheck.done and writable root Library dirs.
-# Note: creating /etc/rc.cdrom triggered early-boot SIGSEGV (0x...8e0) in powerd/Terminal; leave absent until M4.23.
+# Remove .AppleSetupDone in the RAM overlay so SkyLight _SLSRunningOnInstallerDisk() (0x10c61c)
+# sees stat(\"/var/db/.AppleSetupDone\") != 0 and returns 1, unlocking WindowServer client window
+# compositing without /etc/rc.cdrom (which triggered powerd/Terminal SIGSEGV) or DSMOS loginwindow.
 mkdir -p /mnt/root/System/Installation /mnt/root/private/var/run /mnt/root/private/var/db /mnt/root/private/tmp \\
          /mnt/root/var/root/Library/Preferences /mnt/root/var/root/Library/Caches
 chown -R 0:0 /mnt/root/var/root/Library 2>/dev/null || true
 chmod 755 /mnt/root/var/root /mnt/root/var/root/Library /mnt/root/var/root/Library/Preferences /mnt/root/var/root/Library/Caches 2>/dev/null || true
 : > /mnt/root/private/var/run/systemkeychaincheck.done
 chmod 644 /mnt/root/private/var/run/systemkeychaincheck.done
-[ -f /mnt/root/private/var/db/.AppleSetupDone ] || (: > /mnt/root/private/var/db/.AppleSetupDone && chmod 644 /mnt/root/private/var/db/.AppleSetupDone)
+rm -f /mnt/root/private/var/db/.AppleSetupDone
 (
   i=0
   while [ \$i -lt 90 ]; do
@@ -326,7 +327,7 @@ session_pl = {
     "ProgramArguments": [
         "/bin/sh",
         "-c",
-        f'echo "[session] starting {app_bin}"; sleep 12; echo "[session] exec {app_bin}"; DYLD_INSERT_LIBRARIES=/usr/local/lib/libghostmac_scanout.dylib exec "{app_bin}"',
+        f'echo "[session] starting {app_bin}"; sleep 6; echo "[session] exec {app_bin}"; DYLD_INSERT_LIBRARIES=/usr/local/lib/libghostmac_scanout.dylib exec "{app_bin}"',
     ],
 }
 with open(os.path.join(out_dir, "com.ghostmac.catalina.session.plist"), "wb") as f:
