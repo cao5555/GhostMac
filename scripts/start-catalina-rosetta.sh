@@ -252,21 +252,28 @@ else
 fi
 
 # 4a. Compile x86_64 in-process scanout + Catalina wallpaper/Dock backdrop dylib if missing or outdated
+DOCK_COMMON_HDR="$ROOT_DIR/ikernel-bridge/x86_64-proto/ghostmac_dock_common.h"
 SCANOUT_SRC="$ROOT_DIR/ikernel-bridge/x86_64-proto/libghostmac_scanout.c"
 BACKDROP_SRC="$ROOT_DIR/ikernel-bridge/x86_64-proto/libghostmac_backdrop.m"
 SCANOUT_DYLIB="$ROOT_DIR/tmp/rosetta_test/libghostmac_scanout.dylib"
-if [ -f "$SCANOUT_SRC" ] && [ -f "$BACKDROP_SRC" ] && { [ ! -f "$SCANOUT_DYLIB" ] || [ "$SCANOUT_SRC" -nt "$SCANOUT_DYLIB" ] || [ "$BACKDROP_SRC" -nt "$SCANOUT_DYLIB" ]; }; then
+if [ -f "$SCANOUT_SRC" ] && [ -f "$BACKDROP_SRC" ] && { [ ! -f "$SCANOUT_DYLIB" ] || [ "$SCANOUT_SRC" -nt "$SCANOUT_DYLIB" ] || [ "$BACKDROP_SRC" -nt "$SCANOUT_DYLIB" ] || [ "$DOCK_COMMON_HDR" -nt "$SCANOUT_DYLIB" ]; }; then
   clang -arch x86_64 -mmacosx-version-min=10.15 -O2 -Wall -dynamiclib -fobjc-arc -framework Cocoa \
     -install_name /usr/local/lib/libghostmac_scanout.dylib \
     "$SCANOUT_SRC" "$BACKDROP_SRC" -o "$SCANOUT_DYLIB"
 fi
 
-# 4b. Compile native open-source Catalina Desktop & Dock launcher (zero DSMOS) + convert Catalina wallpaper once
+# 4b. Compile native open-source Catalina Desktop & Dock launcher + Files browser (zero DSMOS)
 LAUNCHER_SRC="$ROOT_DIR/ikernel-bridge/x86_64-proto/ghostmac_launcher.m"
 LAUNCHER_BIN="$ROOT_DIR/tmp/rosetta_test/ghostmac-launcher"
-if [ -f "$LAUNCHER_SRC" ] && { [ ! -f "$LAUNCHER_BIN" ] || [ "$LAUNCHER_SRC" -nt "$LAUNCHER_BIN" ]; }; then
+if [ -f "$LAUNCHER_SRC" ] && { [ ! -f "$LAUNCHER_BIN" ] || [ "$LAUNCHER_SRC" -nt "$LAUNCHER_BIN" ] || [ "$DOCK_COMMON_HDR" -nt "$LAUNCHER_BIN" ]; }; then
   clang -arch x86_64 -mmacosx-version-min=10.15 -O2 -Wall -fobjc-arc -framework Cocoa \
     "$LAUNCHER_SRC" -o "$LAUNCHER_BIN"
+fi
+FILES_SRC="$ROOT_DIR/ikernel-bridge/x86_64-proto/ghostmac_files.m"
+FILES_BIN="$ROOT_DIR/tmp/rosetta_test/ghostmac-files"
+if [ -f "$FILES_SRC" ] && { [ ! -f "$FILES_BIN" ] || [ "$FILES_SRC" -nt "$FILES_BIN" ]; }; then
+  clang -arch x86_64 -mmacosx-version-min=10.15 -O2 -Wall -fobjc-arc -framework Cocoa \
+    "$FILES_SRC" -o "$FILES_BIN"
 fi
 WALLPAPER_JPG="$ROOT_DIR/tmp/rosetta_test/catalina-wallpaper.jpg"
 if [ ! -f "$WALLPAPER_JPG" ] && [ -d "$CATALINA_SHARE_DIR/System/Library/Desktop Pictures" ]; then
@@ -465,7 +472,7 @@ EXE=\"\"
 if [ -f \"\$TARGET\" ] && [ -x \"\$TARGET\" ]; then
   EXE=\"\$TARGET\"
 else
-  for cand in \"\$TARGET\" \"\$TARGET.app\" \"/System/Applications/\$TARGET.app\" \"/System/Applications/Utilities/\$TARGET.app\" \"/Applications/\$TARGET.app\"; do
+  for cand in \"\$TARGET\" \"\$TARGET.app\" \"/System/Applications/\$TARGET.app\" \"/System/Applications/Utilities/\$TARGET.app\" \"/System/Library/CoreServices/\$TARGET.app\" \"/System/Library/CoreServices/GhostMac \$TARGET.app\" \"/Applications/\$TARGET.app\"; do
     if [ -d \"\$cand\" ] && [ -f \"\$cand/Contents/Info.plist\" ]; then
       APP=\"\$cand\"
       break
@@ -608,6 +615,41 @@ cat << 'DTPLIST' > \"/mnt/root/System/Library/CoreServices/GhostMac Desktop.app/
 DTPLIST
 chmod 644 \"/mnt/root/System/Library/CoreServices/GhostMac Desktop.app/Contents/Info.plist\" 2>/dev/null || true
 ln -sf \"/System/Library/CoreServices/GhostMac Desktop.app/Contents/MacOS/GhostMac Desktop\" /mnt/root/usr/local/bin/ghostmac-launcher 2>/dev/null || true
+mkdir -p /mnt/root/var/root/Desktop /mnt/root/var/root/.Trash \"/mnt/root/System/Library/CoreServices/GhostMac Files.app/Contents/MacOS\" \"/mnt/root/System/Library/CoreServices/GhostMac Files.app/Contents/Resources\"
+chmod 755 /mnt/root/var/root/Desktop /mnt/root/var/root/.Trash 2>/dev/null || true
+cp -f /mnt/host/rosetta_test/ghostmac-files \"/mnt/root/System/Library/CoreServices/GhostMac Files.app/Contents/MacOS/GhostMac Files\" 2>/dev/null || true
+chmod 755 \"/mnt/root/System/Library/CoreServices/GhostMac Files.app/Contents/MacOS/GhostMac Files\" 2>/dev/null || true
+cp -f /mnt/root/System/Library/CoreServices/CoreTypes.bundle/Contents/Resources/FinderIcon.icns \"/mnt/root/System/Library/CoreServices/GhostMac Files.app/Contents/Resources/FinderIcon.icns\" 2>/dev/null || true
+cat << 'FLPLIST' > \"/mnt/root/System/Library/CoreServices/GhostMac Files.app/Contents/Info.plist\"
+<?xml version=\"1.0\" encoding=\"UTF-8\"?>
+<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">
+<plist version=\"1.0\">
+<dict>
+  <key>CFBundleName</key>
+  <string>Files</string>
+  <key>CFBundleDisplayName</key>
+  <string>Files</string>
+  <key>CFBundleExecutable</key>
+  <string>GhostMac Files</string>
+  <key>CFBundleIdentifier</key>
+  <string>com.ghostmac.Files</string>
+  <key>CFBundleIconFile</key>
+  <string>FinderIcon</string>
+  <key>CFBundlePackageType</key>
+  <string>APPL</string>
+  <key>CFBundleVersion</key>
+  <string>1.0</string>
+  <key>CFBundleShortVersionString</key>
+  <string>1.0</string>
+  <key>LSMinimumSystemVersion</key>
+  <string>10.15</string>
+  <key>NSHighResolutionCapable</key>
+  <true/>
+</dict>
+</plist>
+FLPLIST
+chmod 644 \"/mnt/root/System/Library/CoreServices/GhostMac Files.app/Contents/Info.plist\" 2>/dev/null || true
+ln -sf \"/System/Library/CoreServices/GhostMac Files.app/Contents/MacOS/GhostMac Files\" /mnt/root/usr/local/bin/ghostmac-files 2>/dev/null || true
 cp -f /mnt/host/rosetta_test/catalina-wallpaper.jpg /mnt/root/usr/local/share/catalina-wallpaper.jpg 2>/dev/null || true
 chmod 644 /mnt/root/usr/local/share/catalina-wallpaper.jpg 2>/dev/null || true
 (

@@ -5,6 +5,7 @@
 #include <dirent.h>
 #include <dlfcn.h>
 #include <fcntl.h>
+#include <math.h>
 #include <pthread.h>
 #include <signal.h>
 #include <stdatomic.h>
@@ -15,11 +16,15 @@
 #include <sys/file.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 extern void* ghostmac_backdrop_window(void);
 extern void ghostmac_backdrop_ensure(void);
+extern void ghostmac_backdrop_handle_hover(double cg_x, double cg_y);
 extern int ghostmac_backdrop_handle_click(double cg_x, double cg_y);
+
+static uint32_t ghostmac_write_focus(pid_t target_pid, int record_as_self);
 
 typedef uint32_t CGDirectDisplayID;
 typedef struct { double x, y; } CGPoint;
@@ -91,6 +96,38 @@ static int read_focus_file(uint32_t* out_seq, pid_t* out_pid) {
 
 static void ghostmac_unregister_app(void) {
     if (g_app_reg_path[0]) unlink(g_app_reg_path);
+    pid_t self = getpid();
+    uint32_t fseq = 0;
+    pid_t fpid = 0;
+    if (!read_focus_file(&fseq, &fpid) || fpid != self) return;
+    DIR* dir = opendir("/private/tmp/ghostmac_apps");
+    if (!dir) return;
+    pid_t fallback_pid = 0;
+    pid_t desktop_pid = 0;
+    struct dirent* ent;
+    while ((ent = readdir(dir)) != NULL) {
+        if (ent->d_name[0] < '0' || ent->d_name[0] > '9') continue;
+        long p = strtol(ent->d_name, NULL, 10);
+        if (p <= 0 || (pid_t)p == self || kill((pid_t)p, 0) != 0) continue;
+        if (fallback_pid == 0 || (pid_t)p < fallback_pid) fallback_pid = (pid_t)p;
+        char path[160];
+        snprintf(path, sizeof(path), "/private/tmp/ghostmac_apps/%s", ent->d_name);
+        FILE* f = fopen(path, "r");
+        if (f) {
+            char buf[128] = {0};
+            if (fgets(buf, sizeof(buf), f)) {
+                if (strstr(buf, "GhostMac Desktop") != NULL || strstr(buf, "ghostmac-launcher") != NULL) {
+                    desktop_pid = (pid_t)p;
+                }
+            }
+            fclose(f);
+        }
+    }
+    closedir(dir);
+    pid_t next_pid = desktop_pid > 0 ? desktop_pid : fallback_pid;
+    if (next_pid > 0) {
+        ghostmac_write_focus(next_pid, 0);
+    }
 }
 
 static void ghostmac_register_app(void) {
@@ -287,6 +324,10 @@ static void dispatch_mouse_item(const struct MouseDispatch* md) {
                 return;
             }
         }
+        if (md->ev_type == 5 /* MouseMoved */) {
+            ghostmac_backdrop_handle_hover(md->cg_x, md->cg_y);
+            if (backdrop) return;
+        }
         if (!hit_win && md->ev_type == 1 /* LeftMouseDown */) {
             if (ghostmac_backdrop_handle_click(md->cg_x, md->cg_y)) {
                 fprintf(stderr, "[scanout] click hit=backdrop (%.1f,%.1f) ev=%d\n",
@@ -307,7 +348,21 @@ static void dispatch_mouse_item(const struct MouseDispatch* md) {
             CGPoint loc = {ns_x - hit_frame.origin.x, ns_y - hit_frame.origin.y};
             if (md->ev_type == 1 /* LeftMouseDown */) {
                 const char* (*fn_cls_name)(void*) = dlsym(RTLD_DEFAULT, "object_getClassName");
-                fprintf(stderr, "[scanout] click hit=%s wnum=%ld loc=(%.1f,%.1f) ev=%d\n",
+                const char* vcls = "(nil)";
+                void* cv = fn_msg0(hit_win, fn_sel("contentView"));
+                if (cv) {
+                    void* sv = fn_msg0(cv, fn_sel("superview"));
+                    void* rootv = sv ? sv : cv;
+                    void* (*fn_hittest)(void*, void*, CGPoint) = (void* (*)(void*, void*, CGPoint))dlsym(RTLD_DEFAULT, "objc_msgSend");
+                    void* hv = fn_hittest ? fn_hittest(rootv, fn_sel("hitTest:"), loc) : NULL;
+                    if (hv && fn_cls_name) vcls = fn_cls_name(hv);
+                }
+                fprintf(stderr, "[scanout] click hit=%s view=%s wnum=%ld loc=(%.1f,%.1f) ev=%d\n",
+                        fn_cls_name ? fn_cls_name(hit_win) : "?", vcls, wnum, loc.x, loc.y, (int)md->ev_num);
+                fflush(stderr);
+            } else if (md->ev_type == 2 /* LeftMouseUp */) {
+                const char* (*fn_cls_name)(void*) = dlsym(RTLD_DEFAULT, "object_getClassName");
+                fprintf(stderr, "[scanout] mouseUp hit=%s wnum=%ld loc=(%.1f,%.1f) ev=%d\n",
                         fn_cls_name ? fn_cls_name(hit_win) : "?", wnum, loc.x, loc.y, (int)md->ev_num);
                 fflush(stderr);
             }
@@ -406,6 +461,8 @@ static void* pointer_thread(void* arg) {
     uint32_t last_btns = 0;
     int32_t ev_num = 0;
     double last_x = -1.0, last_y = -1.0;
+    double last_hover_x = -1000.0, last_hover_y = -1000.0;
+    int64_t last_hover_ms = 0;
     for (;;) {
         if (!shm) {
             int fd = open("/private/tmp/ghostmac_ptr.bin", O_RDONLY);
@@ -444,28 +501,45 @@ static void* pointer_thread(void* arg) {
                 ghostmac_cycle_next_app();
                 continue;
             }
-            if (ev_type != 5 && atomic_load(&g_is_active_app)) {
-                if (ev_type == 1 || ev_type == 3) ev_num++;
-                struct MouseDispatch item;
-                item.ev_type = ev_type;
-                item.cg_x = pt.x;
-                item.cg_y = pt.y;
-                item.ev_num = ev_num;
-                if (g_mouse_src && g_main_rl && g_fn_src_signal && g_fn_rl_wakeup) {
-                    pthread_mutex_lock(&g_mouse_q_lock);
-                    int next_h = (g_mouse_q_head + 1) % 64;
-                    if (next_h != g_mouse_q_tail) {
-                        g_mouse_q[g_mouse_q_head] = item;
-                        g_mouse_q_head = next_h;
+            if (atomic_load(&g_is_active_app)) {
+                int should_send = 0;
+                if (ev_type == 5) {
+                    struct timespec ts;
+                    clock_gettime(CLOCK_MONOTONIC, &ts);
+                    int64_t now_ms = (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+                    if ((fabs(pt.x - last_hover_x) >= 4.0 || fabs(pt.y - last_hover_y) >= 4.0) &&
+                        (now_ms - last_hover_ms) >= 50) {
+                        last_hover_x = pt.x;
+                        last_hover_y = pt.y;
+                        last_hover_ms = now_ms;
+                        should_send = 1;
                     }
-                    pthread_mutex_unlock(&g_mouse_q_lock);
-                    g_fn_src_signal(g_mouse_src);
-                    g_fn_rl_wakeup(g_main_rl);
-                } else if (fn_dispatch_async_f && main_q) {
-                    struct MouseDispatch* md = (struct MouseDispatch*)malloc(sizeof(*md));
-                    if (md) {
-                        *md = item;
-                        fn_dispatch_async_f(main_q, md, dispatch_mouse_on_main);
+                } else {
+                    if (ev_type == 1 || ev_type == 3) ev_num++;
+                    should_send = 1;
+                }
+                if (should_send) {
+                    struct MouseDispatch item;
+                    item.ev_type = ev_type;
+                    item.cg_x = pt.x;
+                    item.cg_y = pt.y;
+                    item.ev_num = ev_num;
+                    if (g_mouse_src && g_main_rl && g_fn_src_signal && g_fn_rl_wakeup) {
+                        pthread_mutex_lock(&g_mouse_q_lock);
+                        int next_h = (g_mouse_q_head + 1) % 64;
+                        if (next_h != g_mouse_q_tail) {
+                            g_mouse_q[g_mouse_q_head] = item;
+                            g_mouse_q_head = next_h;
+                        }
+                        pthread_mutex_unlock(&g_mouse_q_lock);
+                        g_fn_src_signal(g_mouse_src);
+                        g_fn_rl_wakeup(g_main_rl);
+                    } else if (fn_dispatch_async_f && main_q) {
+                        struct MouseDispatch* md = (struct MouseDispatch*)malloc(sizeof(*md));
+                        if (md) {
+                            *md = item;
+                            fn_dispatch_async_f(main_q, md, dispatch_mouse_on_main);
+                        }
                     }
                 }
             }

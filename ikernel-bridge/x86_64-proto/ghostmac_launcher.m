@@ -1,115 +1,50 @@
 // SPDX-License-Identifier: MITNC-1.0
-// GhostMac Phase 4 (M4.29): Native Open-Source macOS 10.15.7 Catalina Desktop & Dock Launcher
-// Zero DSMOS bypass — renders authentic Catalina wallpaper, real app .icns icons, running-app
-// dot indicators, and 1-click launch/focus via ghostmac-open / ghostmac-switch.
+// GhostMac Phase 4 (M4.32): Native Open-Source macOS 10.15.7 Catalina Desktop & Dock Launcher
+// Zero DSMOS bypass — renders authentic Catalina wallpaper, Desktop Icons (Macintosh HD & Applications),
+// 10-icon translucent Dock + Trash + hover tooltips, live clock, right-click menu, and About This Mac.
 
-#import <Cocoa/Cocoa.h>
-#include <dirent.h>
-#include <signal.h>
-#include <spawn.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-#include <unistd.h>
+#import "ghostmac_dock_common.h"
+#include <sys/sysctl.h>
 
-extern char** environ;
-
-struct DockAppDef {
-    const char* name;
-    const char* procMatch;
-    const char* bundlePath;
+struct DesktopIconDef {
+    const char* title;
+    const char* targetPath;
+    const char* icnsPath;
 };
 
-static const struct DockAppDef kDockApps[] = {
-    {"Terminal", "Terminal", "/System/Applications/Utilities/Terminal.app"},
-    {"System Preferences", "System Preferences", "/System/Applications/System Preferences.app"},
-    {"Activity Monitor", "Activity Monitor", "/System/Applications/Utilities/Activity Monitor.app"},
-    {"System Information", "System Information", "/System/Applications/Utilities/System Information.app"},
-    {"Disk Utility", "Disk Utility", "/System/Applications/Utilities/Disk Utility.app"},
-    {"Font Book", "Font Book", "/System/Applications/Font Book.app"},
-    {"Console", "Console", "/System/Applications/Utilities/Console.app"},
-    {"Script Editor", "Script Editor", "/System/Applications/Utilities/Script Editor.app"},
-    {"Automator", "Automator", "/System/Applications/Automator.app"},
+static const struct DesktopIconDef kDesktopIcons[] = {
+    {"Macintosh HD", "/", "/System/Library/CoreServices/CoreTypes.bundle/Contents/Resources/SidebarInternalDisk.icns"},
+    {"Applications", "/System/Applications", "/System/Library/CoreServices/CoreTypes.bundle/Contents/Resources/ApplicationsFolderIcon.icns"},
 };
-static const int kDockAppCount = (int)(sizeof(kDockApps) / sizeof(kDockApps[0]));
-
-static void spawn_bg_cmd(const char* tool, const char* arg) {
-    pid_t pid = 0;
-    char* const argv[] = {(char*)tool, (char*)arg, NULL};
-    int rc = posix_spawn(&pid, tool, NULL, NULL, argv, environ);
-    fprintf(stderr, "[launcher] spawn %s \"%s\" -> rc=%d pid=%d\n", tool, arg, rc, (int)pid);
-    fflush(stderr);
-}
-
-static BOOL is_app_running(const char* matchName) {
-    DIR* dir = opendir("/private/tmp/ghostmac_apps");
-    if (!dir) return NO;
-    BOOL found = NO;
-    struct dirent* ent;
-    while ((ent = readdir(dir)) != NULL) {
-        if (ent->d_name[0] < '0' || ent->d_name[0] > '9') continue;
-        long p = strtol(ent->d_name, NULL, 10);
-        if (p <= 0 || kill((pid_t)p, 0) != 0) continue;
-        char path[160];
-        snprintf(path, sizeof(path), "/private/tmp/ghostmac_apps/%s", ent->d_name);
-        FILE* f = fopen(path, "r");
-        if (!f) continue;
-        char buf[128] = {0};
-        if (fgets(buf, sizeof(buf), f)) {
-            if (strcasestr(buf, matchName) != NULL) {
-                found = YES;
-            }
-        }
-        fclose(f);
-        if (found) break;
-    }
-    closedir(dir);
-    return found;
-}
+static const int kDesktopIconCount = (int)(sizeof(kDesktopIcons) / sizeof(kDesktopIcons[0]));
 
 @interface DesktopCanvasView : NSView {
     NSImage* _wallpaper;
     NSMutableArray<NSImage*>* _icons;
-    NSRect _iconRects[16];
-    NSRect _badgeRect;
+    NSImage* _trashIcon;
+    NSMutableArray<NSImage*>* _desktopIcons;
+    struct GhostMacDockLayout _layout;
+    NSRect _desktopRects[4];
     BOOL _running[16];
+    int _hoverSlot;
+    int _selectedDesktopIdx;
+    int _lastDesktopClickIdx;
+    double _lastDesktopClickTime;
     NSString* _clockText;
     BOOL _loggedLayout;
     NSTimer* _pollTimer;
 }
+@property (nonatomic, weak) id launcherTarget;
 @end
 
 @implementation DesktopCanvasView
 
-- (NSImage*)loadAppIconForBundlePath:(NSString*)path {
-    NSBundle* bundle = [NSBundle bundleWithPath:path];
-    if (bundle) {
-        NSString* iconFile = bundle.infoDictionary[@"CFBundleIconFile"];
-        if (!iconFile || iconFile.length == 0) {
-            iconFile = bundle.infoDictionary[@"CFBundleIconName"];
-        }
-        if (iconFile && iconFile.length > 0) {
-            NSString* base = [iconFile hasSuffix:@".icns"] ? iconFile : [iconFile stringByAppendingString:@".icns"];
-            NSString* resPath = [path stringByAppendingPathComponent:[@"Contents/Resources" stringByAppendingPathComponent:base]];
-            NSImage* ic = [[NSImage alloc] initWithContentsOfFile:resPath];
-            if (ic && ic.size.width > 1.0) return ic;
-        }
-    }
-    NSImage* wsIcon = [[NSWorkspace sharedWorkspace] iconForFile:path];
-    if (wsIcon) return wsIcon;
-    return [NSImage imageNamed:NSImageNameApplicationIcon] ?: [[NSImage alloc] initWithSize:NSMakeSize(64, 64)];
-}
-
-- (NSString*)formattedClock {
-    time_t now = time(NULL);
-    struct tm lt;
-    localtime_r(&now, &lt);
-    return [NSString stringWithFormat:@"%02d:%02d", lt.tm_hour, lt.tm_min];
-}
-
 - (instancetype)initWithFrame:(NSRect)frameRect {
     self = [super initWithFrame:frameRect];
     if (self) {
+        _hoverSlot = -1;
+        _selectedDesktopIdx = -1;
+        _lastDesktopClickIdx = -1;
         _wallpaper = [[NSImage alloc] initWithContentsOfFile:@"/usr/local/share/catalina-wallpaper.jpg"];
         if (_wallpaper) {
             fprintf(stderr, "[launcher] wallpaper loaded: %.0fx%.0f\n", _wallpaper.size.width, _wallpaper.size.height);
@@ -121,15 +56,26 @@ static BOOL is_app_running(const char* matchName) {
         _icons = [NSMutableArray arrayWithCapacity:kDockAppCount];
         for (int i = 0; i < kDockAppCount; i++) {
             NSString* path = [NSString stringWithUTF8String:kDockApps[i].bundlePath];
-            [_icons addObject:[self loadAppIconForBundlePath:path]];
+            NSString* fb = kDockApps[i].fallbackIcns ? [NSString stringWithUTF8String:kDockApps[i].fallbackIcns] : nil;
+            [_icons addObject:ghostmac_load_icon(path, fb)];
         }
-        _clockText = [self formattedClock];
+        _trashIcon = ghostmac_load_icon(nil, [NSString stringWithUTF8String:kDockTrashIcns]);
+
+        _desktopIcons = [NSMutableArray arrayWithCapacity:kDesktopIconCount];
+        for (int i = 0; i < kDesktopIconCount; i++) {
+            NSString* ip = [NSString stringWithUTF8String:kDesktopIcons[i].icnsPath];
+            [_desktopIcons addObject:ghostmac_load_icon(nil, ip)];
+        }
+
+        _clockText = ghostmac_formatted_clock();
+        ghostmac_compute_dock_layout(frameRect, _clockText, &_layout);
         [self updateRunningStates:nil];
-        _pollTimer = [NSTimer scheduledTimerWithTimeInterval:1.0
-                                                      target:self
-                                                    selector:@selector(updateRunningStates:)
-                                                    userInfo:nil
-                                                     repeats:YES];
+        _pollTimer = [NSTimer timerWithTimeInterval:1.0
+                                            target:self
+                                          selector:@selector(updateRunningStates:)
+                                          userInfo:nil
+                                           repeats:YES];
+        [[NSRunLoop mainRunLoop] addTimer:_pollTimer forMode:NSRunLoopCommonModes];
     }
     return self;
 }
@@ -142,13 +88,13 @@ static BOOL is_app_running(const char* matchName) {
     (void)timer;
     BOOL changed = NO;
     for (int i = 0; i < kDockAppCount; i++) {
-        BOOL now = is_app_running(kDockApps[i].procMatch);
+        BOOL now = ghostmac_is_app_running(kDockApps[i].procMatch);
         if (now != _running[i]) {
             _running[i] = now;
             changed = YES;
         }
     }
-    NSString* clk = [self formattedClock];
+    NSString* clk = ghostmac_formatted_clock();
     if (![_clockText isEqualToString:clk]) {
         _clockText = clk;
         changed = YES;
@@ -180,140 +126,264 @@ static BOOL is_app_running(const char* matchName) {
     }
 }
 
-- (void)drawRect:(NSRect)dirtyRect {
-    (void)dirtyRect;
-    NSRect b = self.bounds;
-    [self drawWallpaperInRect:b];
+- (void)drawDesktopIconsInBounds:(NSRect)b {
+    NSShadow* textShadow = [[NSShadow alloc] init];
+    textShadow.shadowOffset = NSMakeSize(0, -1);
+    textShadow.shadowBlurRadius = 3.0;
+    textShadow.shadowColor = [NSColor colorWithCalibratedWhite:0.0 alpha:0.85];
 
-    // Subtle top-right pill showing live clock + hot-corner app switcher (x >= 0.94, y <= 0.025)
-    NSString* badgeStr = [NSString stringWithFormat:@"%@  |  Switch App ▸", _clockText ?: @"--:--"];
-    NSDictionary* badgeAttrs = @{
-        NSFontAttributeName: [NSFont monospacedDigitSystemFontOfSize:14.0 weight:NSFontWeightMedium],
-        NSForegroundColorAttributeName: [NSColor colorWithCalibratedWhite:1.0 alpha:0.95]
+    NSDictionary* titleAttrs = @{
+        NSFontAttributeName: [NSFont systemFontOfSize:13.0 weight:NSFontWeightBold],
+        NSForegroundColorAttributeName: [NSColor whiteColor],
+        NSShadowAttributeName: textShadow
     };
-    NSSize bs = [badgeStr sizeWithAttributes:badgeAttrs];
-    NSRect badgeRect = NSMakeRect(b.size.width - bs.width - 52.0, b.size.height - 46.0, bs.width + 32.0, 32.0);
-    _badgeRect = badgeRect;
-    NSBezierPath* badgePath = [NSBezierPath bezierPathWithRoundedRect:badgeRect xRadius:12.0 yRadius:12.0];
-    [[NSColor colorWithCalibratedWhite:0.12 alpha:0.58] setFill];
-    [badgePath fill];
-    [[NSColor colorWithCalibratedWhite:1.0 alpha:0.28] setStroke];
-    badgePath.lineWidth = 1.0;
-    [badgePath stroke];
-    [badgeStr drawAtPoint:NSMakePoint(badgeRect.origin.x + 16.0, badgeRect.origin.y + 7.0)
-           withAttributes:badgeAttrs];
-
-    // GhostMac Catalina-style translucent Dock (centered at bottom)
-    CGFloat iconSize = 104.0;
-    CGFloat spacing = 24.0;
-    CGFloat padX = 32.0;
-    CGFloat dockW = kDockAppCount * iconSize + (kDockAppCount - 1) * spacing + padX * 2.0;
-    CGFloat dockH = 148.0;
-    CGFloat dockX = (b.size.width - dockW) * 0.5;
-    CGFloat dockY = 30.0;
-    NSRect dockRect = NSMakeRect(dockX, dockY, dockW, dockH);
-
-    // Soft ambient shadow
-    [NSGraphicsContext saveGraphicsState];
-    NSShadow* sh = [[NSShadow alloc] init];
-    sh.shadowOffset = NSMakeSize(0, -4);
-    sh.shadowBlurRadius = 24.0;
-    sh.shadowColor = [NSColor colorWithCalibratedWhite:0.0 alpha:0.42];
-    [sh set];
-    NSBezierPath* dockPath = [NSBezierPath bezierPathWithRoundedRect:dockRect xRadius:30.0 yRadius:30.0];
-    [[NSColor colorWithCalibratedWhite:0.95 alpha:0.58] setFill];
-    [dockPath fill];
-    [NSGraphicsContext restoreGraphicsState];
-
-    [[NSColor colorWithCalibratedWhite:1.0 alpha:0.48] setStroke];
-    dockPath.lineWidth = 1.5;
-    [dockPath stroke];
 
     CGFloat screenH = self.window.screen ? self.window.screen.frame.size.height : b.size.height + 22.0;
     CGFloat screenW = self.window.screen ? self.window.screen.frame.size.width : b.size.width;
 
-    NSDictionary* labelAttrs = @{
-        NSFontAttributeName: [NSFont systemFontOfSize:13.0 weight:NSFontWeightMedium],
-        NSForegroundColorAttributeName: [NSColor colorWithCalibratedWhite:0.08 alpha:0.92]
-    };
+    for (int i = 0; i < kDesktopIconCount; i++) {
+        CGFloat x = b.size.width - 136.0;
+        CGFloat y = b.size.height - 196.0 - i * 136.0;
+        NSRect slot = NSMakeRect(x, y, 108.0, 108.0);
+        _desktopRects[i] = slot;
 
-    for (int i = 0; i < kDockAppCount; i++) {
-        CGFloat ix = dockX + padX + i * (iconSize + spacing);
-        CGFloat iy = dockY + 26.0;
-        NSRect ir = NSMakeRect(ix, iy, iconSize, iconSize);
-        _iconRects[i] = ir;
-
-        NSImage* icon = _icons[i];
-        [icon drawInRect:ir fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:1.0];
-
-        if (_running[i]) {
-            NSRect dotRect = NSMakeRect(ix + iconSize * 0.5 - 5.0, dockY + 10.0, 10.0, 10.0);
-            NSBezierPath* dot = [NSBezierPath bezierPathWithOvalInRect:dotRect];
-            [[NSColor colorWithCalibratedRed:0.10 green:0.12 blue:0.16 alpha:0.88] setFill];
-            [dot fill];
+        if (_selectedDesktopIdx == i) {
+            NSBezierPath* sel = [NSBezierPath bezierPathWithRoundedRect:NSMakeRect(x + 12.0, y + 28.0, 84.0, 80.0) xRadius:8.0 yRadius:8.0];
+            [[NSColor colorWithCalibratedWhite:0.0 alpha:0.30] setFill];
+            [sel fill];
+            [[NSColor colorWithCalibratedWhite:1.0 alpha:0.45] setStroke];
+            sel.lineWidth = 1.0;
+            [sel stroke];
         }
+
+        NSRect ir = NSMakeRect(x + 18.0, y + 32.0, 72.0, 72.0);
+        [_desktopIcons[i] drawInRect:ir fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:1.0];
+
+        NSString* title = [NSString stringWithUTF8String:kDesktopIcons[i].title];
+        NSSize ts = [title sizeWithAttributes:titleAttrs];
+        CGFloat lx = x + (108.0 - ts.width) * 0.5;
+        CGFloat ly = y + 6.0;
+        if (_selectedDesktopIdx == i) {
+            NSRect pill = NSMakeRect(lx - 7.0, ly - 2.0, ts.width + 14.0, ts.height + 4.0);
+            NSBezierPath* pp = [NSBezierPath bezierPathWithRoundedRect:pill xRadius:6.0 yRadius:6.0];
+            [[NSColor colorWithCalibratedRed:0.10 green:0.42 blue:0.95 alpha:0.88] setFill];
+            [pp fill];
+        }
+        [title drawAtPoint:NSMakePoint(lx, ly) withAttributes:titleAttrs];
 
         if (!_loggedLayout) {
-            CGFloat cx = ix + iconSize * 0.5;
-            CGFloat cy_ns = iy + iconSize * 0.5;
-            CGFloat nx = cx / screenW;
-            CGFloat ny = (screenH - cy_ns) / screenH;
-            fprintf(stderr, "[launcher] dock[%d] %s center=(%.4f,%.4f)\n",
-                    i, kDockApps[i].name, nx, ny);
+            CGFloat cx = NSMidX(slot);
+            CGFloat cy_ns = NSMidY(slot);
+            fprintf(stderr, "[launcher] desktop[%d] %s center=(%.4f,%.4f)\n",
+                    i, kDesktopIcons[i].title, cx / screenW, (screenH - cy_ns) / screenH);
         }
     }
+}
+
+- (void)drawRect:(NSRect)dirtyRect {
+    (void)dirtyRect;
+    NSRect b = self.bounds;
+    [self drawWallpaperInRect:b];
+    ghostmac_compute_dock_layout(b, _clockText, &_layout);
+    [self drawDesktopIconsInBounds:b];
+    ghostmac_draw_dock_chrome(b, _clockText, _icons, _trashIcon, _running, _hoverSlot, &_layout);
+
     if (!_loggedLayout) {
+        CGFloat screenH = self.window.screen ? self.window.screen.frame.size.height : b.size.height + 22.0;
+        CGFloat screenW = self.window.screen ? self.window.screen.frame.size.width : b.size.width;
+        for (int i = 0; i < kDockAppCount; i++) {
+            NSRect ir = _layout.iconRects[i];
+            fprintf(stderr, "[launcher] dock[%d] %s center=(%.4f,%.4f)\n",
+                    i, kDockApps[i].name, NSMidX(ir) / screenW, (screenH - NSMidY(ir)) / screenH);
+        }
+        fprintf(stderr, "[launcher] dock[%d] Trash center=(%.4f,%.4f)\n",
+                kDockAppCount, NSMidX(_layout.trashRect) / screenW, (screenH - NSMidY(_layout.trashRect)) / screenH);
         _loggedLayout = YES;
         fflush(stderr);
     }
+}
 
-    // Subtle GhostMac footer pill directly above Dock (shows title)
-    NSString* titleStr = @"GhostMac Catalina 10.15.7";
-    NSSize ts = [titleStr sizeWithAttributes:labelAttrs];
-    NSRect pill = NSMakeRect((b.size.width - ts.width - 28.0) * 0.5, dockY + dockH + 14.0, ts.width + 28.0, 26.0);
-    NSBezierPath* pillPath = [NSBezierPath bezierPathWithRoundedRect:pill xRadius:13.0 yRadius:13.0];
-    [[NSColor colorWithCalibratedWhite:1.0 alpha:0.55] setFill];
-    [pillPath fill];
-    [titleStr drawAtPoint:NSMakePoint(pill.origin.x + 14.0, pill.origin.y + 4.0) withAttributes:labelAttrs];
+- (void)mouseMoved:(NSEvent*)event {
+    NSPoint pt = [self convertPoint:event.locationInWindow fromView:nil];
+    int slot = ghostmac_dock_hit_slot(pt, &_layout);
+    if (slot != _hoverSlot) {
+        _hoverSlot = slot;
+        [self setNeedsDisplay:YES];
+    }
 }
 
 - (void)mouseDown:(NSEvent*)event {
     NSPoint pt = [self convertPoint:event.locationInWindow fromView:nil];
-    if (NSPointInRect(pt, NSInsetRect(_badgeRect, -8.0, -8.0))) {
-        spawn_bg_cmd("/usr/local/bin/ghostmac-switch", "next");
+    if (NSPointInRect(pt, NSInsetRect(_layout.badgeRect, -8.0, -8.0))) {
+        ghostmac_spawn_bg("/usr/local/bin/ghostmac-switch", "next", NULL);
         return;
     }
-    for (int i = 0; i < kDockAppCount; i++) {
-        // Expand hit target vertically slightly to cover running dot & Dock padding
-        NSRect hit = NSInsetRect(_iconRects[i], -10.0, -24.0);
-        if (NSPointInRect(pt, hit)) {
-            const char* name = kDockApps[i].name;
-            BOOL running = is_app_running(kDockApps[i].procMatch);
-            fprintf(stderr, "[launcher] clicked '%s' running=%d at (%.1f,%.1f)\n",
-                    name, running ? 1 : 0, pt.x, pt.y);
-            fflush(stderr);
-            if (running) {
-                spawn_bg_cmd("/usr/local/bin/ghostmac-switch", name);
-            } else {
-                spawn_bg_cmd("/usr/local/bin/ghostmac-open", name);
+
+    int slot = ghostmac_dock_hit_slot(pt, &_layout);
+    if (slot >= 0) {
+        const char* label = (slot == kDockAppCount) ? "Trash" : kDockApps[slot].name;
+        fprintf(stderr, "[launcher] dock click '%s' slot=%d at (%.1f,%.1f)\n", label, slot, pt.x, pt.y);
+        fflush(stderr);
+        ghostmac_dock_activate_slot(slot);
+        return;
+    }
+
+    double now = [NSProcessInfo processInfo].systemUptime;
+    for (int i = 0; i < kDesktopIconCount; i++) {
+        if (NSPointInRect(pt, NSInsetRect(_desktopRects[i], -6.0, -6.0))) {
+            BOOL isDouble = (event.clickCount >= 2) ||
+                            (_lastDesktopClickIdx == i && (now - _lastDesktopClickTime) < 0.65);
+            _selectedDesktopIdx = i;
+            _lastDesktopClickIdx = i;
+            _lastDesktopClickTime = now;
+            [self setNeedsDisplay:YES];
+            if (isDouble) {
+                fprintf(stderr, "[launcher] desktop double-click '%s' -> %s\n",
+                        kDesktopIcons[i].title, kDesktopIcons[i].targetPath);
+                fflush(stderr);
+                ghostmac_spawn_bg("/usr/local/bin/ghostmac-open",
+                                  "/System/Library/CoreServices/GhostMac Files.app",
+                                  kDesktopIcons[i].targetPath);
             }
             return;
         }
     }
+
+    if (_selectedDesktopIdx != -1) {
+        _selectedDesktopIdx = -1;
+        [self setNeedsDisplay:YES];
+    }
+}
+
+- (NSMenu*)menuForEvent:(NSEvent*)event {
+    (void)event;
+    NSMenu* m = [[NSMenu alloc] initWithTitle:@"Desktop"];
+    id tgt = _launcherTarget;
+    NSMenuItem* about = [m addItemWithTitle:@"About This Mac" action:@selector(showAboutThisMac:) keyEquivalent:@""];
+    about.target = tgt;
+    [m addItem:[NSMenuItem separatorItem]];
+    NSMenuItem* files = [m addItemWithTitle:@"Open Files" action:@selector(openFilesApp:) keyEquivalent:@""];
+    files.target = tgt;
+    NSMenuItem* term = [m addItemWithTitle:@"Open Terminal" action:@selector(openTerminalApp:) keyEquivalent:@""];
+    term.target = tgt;
+    NSMenuItem* sp = [m addItemWithTitle:@"System Preferences..." action:@selector(openSysPrefApp:) keyEquivalent:@""];
+    sp.target = tgt;
+    [m addItem:[NSMenuItem separatorItem]];
+    NSMenuItem* sw = [m addItemWithTitle:@"Switch to Next App" action:@selector(switchNextApp:) keyEquivalent:@""];
+    sw.target = tgt;
+    return m;
 }
 
 @end
 
 @interface LauncherDelegate : NSObject <NSApplicationDelegate> {
     NSWindow* _window;
+    NSWindow* _aboutWindow;
 }
 @end
 
 @implementation LauncherDelegate
 
+- (NSString*)sysctlString:(const char*)name fallback:(NSString*)fb {
+    size_t len = 0;
+    if (sysctlbyname(name, NULL, &len, NULL, 0) != 0 || len == 0 || len > 256) return fb;
+    char buf[260] = {0};
+    if (sysctlbyname(name, buf, &len, NULL, 0) != 0) return fb;
+    return [NSString stringWithUTF8String:buf] ?: fb;
+}
+
+- (void)openSystemReport:(id)sender {
+    (void)sender;
+    ghostmac_spawn_bg("/usr/local/bin/ghostmac-open", "System Information", NULL);
+}
+
+- (void)showAboutThisMac:(id)sender {
+    (void)sender;
+    if (!_aboutWindow) {
+        _aboutWindow = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 520, 300)
+                                                   styleMask:(NSWindowStyleMaskTitled | NSWindowStyleMaskClosable)
+                                                     backing:NSBackingStoreBuffered
+                                                       defer:NO];
+        _aboutWindow.title = @"About This Mac";
+        _aboutWindow.releasedWhenClosed = NO;
+
+        NSView* cv = _aboutWindow.contentView;
+        cv.wantsLayer = YES;
+        cv.layer.backgroundColor = [NSColor colorWithCalibratedWhite:0.96 alpha:1.0].CGColor;
+
+        NSImage* macIc = [[NSImage alloc] initWithContentsOfFile:@"/System/Library/CoreServices/CoreTypes.bundle/Contents/Resources/com.apple.macbookpro-15-retina-touchid-space-gray.icns"];
+        NSImageView* iv = [[NSImageView alloc] initWithFrame:NSMakeRect(28, 72, 160, 160)];
+        iv.image = macIc;
+        iv.imageScaling = NSImageScaleProportionallyUpOrDown;
+        [cv addSubview:iv];
+
+        NSTextField* title = [NSTextField labelWithString:@"macOS Catalina"];
+        title.frame = NSMakeRect(212, 212, 280, 34);
+        title.font = [NSFont systemFontOfSize:26.0 weight:NSFontWeightLight];
+        [cv addSubview:title];
+
+        NSTextField* ver = [NSTextField labelWithString:@"Version 10.15.7 (Build 19H15)"];
+        ver.frame = NSMakeRect(214, 190, 280, 18);
+        ver.font = [NSFont systemFontOfSize:12.0 weight:NSFontWeightSemibold];
+        [cv addSubview:ver];
+
+        NSString* model = [self sysctlString:"hw.model" fallback:@"MacBookPro16,1"];
+        NSString* cpu = [self sysctlString:"machdep.cpu.brand_string" fallback:@"Intel Core i9"];
+        uint64_t memBytes = 0;
+        size_t memLen = sizeof(memBytes);
+        sysctlbyname("hw.memsize", &memBytes, &memLen, NULL, 0);
+        double memGB = memBytes > 0 ? (double)memBytes / (1024.0 * 1024.0 * 1024.0) : 6.0;
+
+        NSArray<NSArray<NSString*>*>* specs = @[
+            @[@"Model", model],
+            @[@"Processor", cpu],
+            @[@"Memory", [NSString stringWithFormat:@"%.0f GB DDR4", memGB]],
+            @[@"Graphics", @"GhostMac Metal Host"],
+            @[@"Display", @"3072 × 1920 Retina"],
+        ];
+        for (NSUInteger i = 0; i < specs.count; i++) {
+            CGFloat ry = 152.0 - i * 20.0;
+            NSTextField* k = [NSTextField labelWithString:specs[i][0]];
+            k.frame = NSMakeRect(214, ry, 72, 16);
+            k.font = [NSFont systemFontOfSize:11.5 weight:NSFontWeightSemibold];
+            k.textColor = [NSColor colorWithCalibratedWhite:0.20 alpha:1.0];
+            [cv addSubview:k];
+
+            NSTextField* v = [NSTextField labelWithString:specs[i][1]];
+            v.frame = NSMakeRect(290, ry, 214, 16);
+            v.font = [NSFont systemFontOfSize:11.5 weight:NSFontWeightRegular];
+            v.textColor = [NSColor colorWithCalibratedWhite:0.35 alpha:1.0];
+            v.lineBreakMode = NSLineBreakByTruncatingTail;
+            [cv addSubview:v];
+        }
+
+        NSButton* reportBtn = [NSButton buttonWithTitle:@"System Report..." target:self action:@selector(openSystemReport:)];
+        reportBtn.frame = NSMakeRect(212, 24, 136, 28);
+        reportBtn.bezelStyle = NSBezelStyleRounded;
+        [cv addSubview:reportBtn];
+    }
+    [_aboutWindow center];
+    [_aboutWindow makeKeyAndOrderFront:nil];
+}
+
+- (void)openFilesApp:(id)sender {
+    (void)sender;
+    ghostmac_dock_activate_slot(0);
+}
+
+- (void)openTerminalApp:(id)sender {
+    (void)sender;
+    ghostmac_dock_activate_slot(1);
+}
+
+- (void)openSysPrefApp:(id)sender {
+    (void)sender;
+    ghostmac_dock_activate_slot(2);
+}
+
 - (void)switchNextApp:(id)sender {
     (void)sender;
-    spawn_bg_cmd("/usr/local/bin/ghostmac-switch", "next");
+    ghostmac_spawn_bg("/usr/local/bin/ghostmac-switch", "next", NULL);
 }
 
 - (void)buildMenu {
@@ -321,6 +391,9 @@ static BOOL is_app_running(const char* matchName) {
     NSMenuItem* appItem = [[NSMenuItem alloc] init];
     [menubar addItem:appItem];
     NSMenu* appMenu = [[NSMenu alloc] initWithTitle:@"Desktop"];
+    [appMenu addItemWithTitle:@"About This Mac" action:@selector(showAboutThisMac:) keyEquivalent:@""];
+    [appMenu addItem:[NSMenuItem separatorItem]];
+    [appMenu addItemWithTitle:@"Open Files" action:@selector(openFilesApp:) keyEquivalent:@"f"];
     [appMenu addItemWithTitle:@"Switch to Next App" action:@selector(switchNextApp:) keyEquivalent:@"\t"];
     [appMenu addItem:[NSMenuItem separatorItem]];
     [appMenu addItemWithTitle:@"Quit Desktop" action:@selector(terminate:) keyEquivalent:@"q"];
@@ -344,8 +417,10 @@ static BOOL is_app_running(const char* matchName) {
     _window.backgroundColor = [NSColor blackColor];
     _window.opaque = YES;
     _window.releasedWhenClosed = NO;
+    _window.acceptsMouseMovedEvents = YES;
 
     DesktopCanvasView* view = [[DesktopCanvasView alloc] initWithFrame:NSMakeRect(0, 0, winRect.size.width, winRect.size.height)];
+    view.launcherTarget = self;
     _window.contentView = view;
     [_window makeKeyAndOrderFront:nil];
     [_window display];

@@ -202,3 +202,24 @@ Native ARM64 macOS gpu-host (KosmicKrisp -> Apple Silicon Metal) + GhostMac.app
     - Clicking **`Terminal`** on `System Preferences`'s backdrop Dock launched `Terminal — bash — 80×24` floating over wallpaper & Dock with **2 running dots** lit; `sw_vers` returned `Mac OS X 10.15.7 / 19H15`.
     - Clicking **`Activity Monitor`** on `Terminal`'s backdrop Dock launched `Activity Monitor` floating over wallpaper & Dock with **3 running dots** lit and live `sysmond` CPU telemetry (`System: 9.90%`, `User: 12.38%`, `Idle: 77.73%`, `Threads: 244`).
     - Note: `System Preferences` `General` icon click hit `NSKVONotifying_NSPrefWindow` (`loc=(46.5,366.6) ev=1`) with matched `eventNumber`, yet remained on the overview grid (to investigate hover/tracking rect or accessibility activation in a follow-up).
+- **M4.32 (Completed — Native Open-Source `GhostMac Files.app`, 10-Icon Dock + Trash, Desktop Icons, About This Mac & Exit Focus Fallback)**:
+  - **Shared Dock chrome (`ikernel-bridge/x86_64-proto/ghostmac_dock_common.h`)**:
+    - Unified Dock definition across `GhostMac Desktop.app` and `libghostmac_backdrop.m`: **10 unsandboxed apps** (`Files` leftmost + `Terminal`, `System Preferences`, `Activity Monitor`, `System Information`, `Disk Utility`, `Font Book`, `Console`, `Script Editor`, `Automator`), frosted vertical divider, and **`Trash`** slot (opens `/var/root/.Trash` in `GhostMac Files.app`).
+    - Added rounded dark translucent hover tooltip pill rendering and slot magnification.
+  - **Native Finder-style file browser (`ikernel-bridge/x86_64-proto/ghostmac_files.m`, 69 KB x86_64 Cocoa, zero DSMOS)**:
+    - Packaged as `/System/Library/CoreServices/GhostMac Files.app` (`CFBundleName = Files`, `CFBundleIdentifier = com.ghostmac.Files`, `FinderIcon.icns`) with symlink at `/usr/local/bin/ghostmac-files`.
+    - Features Back/Forward/Up toolbar, live `NSSearchField` filter, Favorites sidebar (`Applications`, `Utilities`, `Desktop`, `Home`, `Macintosh HD`, `System`, `Trash` with Catalina `CoreTypes.bundle` icons), sortable view-based `NSTableView` with cached `.icns` icons, right Inspector/Preview pane (96×96 icon/image thumbnail + up to 4 KB monospace text preview + `Open` / `Launch App` button), and bottom status bar.
+    - Double-clicking `.app` bundles launches via `ghostmac-open` (or focuses via `ghostmac-switch` if already running).
+  - **Desktop Icons, Context Menu & About This Mac (`ghostmac_launcher.m`)**:
+    - Added top-right `Macintosh HD` (`/`) and `Applications` (`/System/Applications`) desktop icons with single-click selection and double-click launch into `GhostMac Files.app`.
+    - Added right-click desktop context menu (`About This Mac`, `Open Files`, `Open Terminal`, `System Preferences...`, `Switch to Next App`).
+    - Added Catalina-styled `About This Mac` window (`520×300`) displaying live `sysctlbyname` `hw.model`, `machdep.cpu.brand_string`, `hw.memsize`, `3072 × 1920 Retina`, and a `System Report...` button launching `System Information.app`.
+  - **Exit Focus Fallback & Hover/Click Diagnostics (`libghostmac_scanout.c`)**:
+    - Updated `ghostmac_unregister_app()` to transfer focus automatically to `GhostMac Desktop.app` (or lowest live PID) if the exiting app held active focus.
+    - Added throttled `MouseMoved` hover routing (`>= 4px`, `>= 50ms`, no `ev_num` increment) to `ghostmac_backdrop_handle_hover` / `DesktopCanvasView`.
+    - Added `hitTest:` view logging on `LeftMouseDown` and `mouseUp` logging (`[scanout] click hit=... view=...`, `[scanout] mouseUp ...`).
+  - **Verified Live at `3072×1920` (default boot without `--app`, zero crashes, zero `-Wall` warnings)**:
+    - Default boot rendered **` Desktop`**, local clock **`07:02 | Switch App ▸`**, top-right **`Macintosh HD`** and **`Applications`** desktop icons, and 10-icon Dock (`Files` + divider + `Trash`).
+    - Clicking Dock **`Files`** launched **`GhostMac Files.app`** floating over the Catalina wallpaper & Dock with **1 running dot** lit, **` Files  Go`** Menu Bar, Favorites sidebar, **36 `/System/Applications` entries** with authentic icons, right Preview pane, and status bar.
+    - Clicking **`System Preferences`** on `Files`'s backdrop Dock launched `System Preferences.app` floating over wallpaper & Dock with **2 running dots** lit.
+    - Note (follow-up for M4.33): Hover tooltip did not visibly flush on screen (borderless `GhostMac Desktop` window needs `canBecomeKeyWindow=YES` and `GhostMacBackdropView` should call `display` on hover state change); `System Preferences` `Dock` icon click remained on the overview grid (180s guest diag loop exited before `SysPref` logged, so extending diag loop will confirm `view=` hit).
