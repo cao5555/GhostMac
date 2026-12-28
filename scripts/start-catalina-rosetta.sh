@@ -7,6 +7,10 @@ PROFILE="$ROOT_DIR/profiles/mbp16-catalina-i9.toml"
 RAM_GB=4
 DISK_PATH="$ROOT_DIR/downloads/Catalina-10.15.7-BaseSystem.dmg"
 LAUNCH_APP="terminal"
+TRANSLATOR_MODE="${GHOSTMAC_X86_TRANSLATOR:-auto}"
+TRANSLATOR_BIN="${GHOSTMAC_X86_TRANSLATOR_BIN:-}"
+TRANSLATOR_ARGS="${GHOSTMAC_X86_TRANSLATOR_ARGS:-}"
+DRY_RUN_TRANSLATOR=0
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -14,32 +18,140 @@ while [[ $# -gt 0 ]]; do
     --ram-gb) RAM_GB="$2"; shift 2 ;;
     --disk) [[ -n "$2" ]] && DISK_PATH="$2"; shift 2 ;;
     --app) LAUNCH_APP="$2"; shift 2 ;;
+    --translator) TRANSLATOR_MODE="$2"; shift 2 ;;
+    --translator-bin) TRANSLATOR_BIN="$2"; shift 2 ;;
+    --translator-args) TRANSLATOR_ARGS="$2"; shift 2 ;;
+    --dry-run-translator) DRY_RUN_TRANSLATOR=1; shift ;;
     *) shift ;;
   esac
 done
+
+case "$TRANSLATOR_MODE" in
+  auto|rosetta|a2x|fex|box64|qemu|custom) ;;
+  *)
+    echo "[start-catalina-rosetta] Unsupported --translator '$TRANSLATOR_MODE' (expected: auto|rosetta|a2x|fex|box64|qemu|custom)" >&2
+    exit 2
+    ;;
+esac
 
 eval "$(python3 "$ROOT_DIR/scripts/load-profile.py" --profile "$PROFILE" --shell)"
 echo "[start-catalina-rosetta] Identity: $PROFILE_MODEL / $PROFILE_CPU_BRAND / ${PROFILE_PANEL_WIDTH}x${PROFILE_PANEL_HEIGHT}@${PROFILE_PANEL_PPI}"
 
 mkdir -p "$ROOT_DIR/logs" "$ROOT_DIR/tmp" "$ROOT_DIR/tmp/rosetta_test" /tmp/catalina_full_mnt
-rm -f "$ROOT_DIR/tmp/catalina-vm-ip.txt"
 
-# Stop any prior Catalina Rosetta runner or conflicting ARM64 VM cleanly
-pkill -f "rosetta-vz-runner" 2>/dev/null || true
-pkill -f "ghostmac_catalina_bridge" 2>/dev/null || true
-pkill -f "ikernel-debian-arm64" 2>/dev/null || true
-
-# 1. Ensure native Apple Silicon Metal gpu-host is running (restart fresh for desktop mode so log is live)
-export MACTOUCH_GPU_REGION_SHM="$ROOT_DIR/tmp/mactouch-gpu-region.bin"
-export MACTOUCH_GPU_SHM="$ROOT_DIR/tmp/mactouch-gpu-surface-ram.bin"
-if [[ "$LAUNCH_APP" == "desktop" || "$LAUNCH_APP" == "syspref" || "$LAUNCH_APP" == "calculator" || "$LAUNCH_APP" == "textedit" || "$LAUNCH_APP" == "safari" || -d "$DISK_PATH" ]]; then
-  pkill -f "ikernel-bridge/dist/bin/gpu-host" 2>/dev/null || true
-  sleep 0.5
+# 0. Resolve & validate optional third-party Linux ARM64 x86_64->ARM64 translator (macOS 28+ post-Rosetta 2)
+RESOLVED_TRANSLATOR_BIN=""
+STAGED_TRANSLATOR_FLAG=0
+if [[ -n "$TRANSLATOR_BIN" ]]; then
+  RESOLVED_TRANSLATOR_BIN="$TRANSLATOR_BIN"
+else
+  case "$TRANSLATOR_MODE" in
+    a2x)
+      for cand in "$ROOT_DIR/ikernel-bridge/dist/bin/a2x" "$ROOT_DIR/third_party/a2x/a2x" "$ROOT_DIR/tmp/rosetta_test/a2x"; do
+        if [[ -f "$cand" ]]; then RESOLVED_TRANSLATOR_BIN="$cand"; break; fi
+      done
+      ;;
+    fex)
+      for cand in "$ROOT_DIR/ikernel-bridge/dist/bin/FEXInterpreter" "$ROOT_DIR/third_party/fex/FEXInterpreter"; do
+        if [[ -f "$cand" ]]; then RESOLVED_TRANSLATOR_BIN="$cand"; break; fi
+      done
+      ;;
+    box64)
+      for cand in "$ROOT_DIR/ikernel-bridge/dist/bin/box64" "$ROOT_DIR/third_party/box64/box64"; do
+        if [[ -f "$cand" ]]; then RESOLVED_TRANSLATOR_BIN="$cand"; break; fi
+      done
+      ;;
+    qemu)
+      for cand in "$ROOT_DIR/ikernel-bridge/dist/bin/qemu-x86_64-static" "$ROOT_DIR/ikernel-bridge/dist/bin/qemu-x86_64"; do
+        if [[ -f "$cand" ]]; then RESOLVED_TRANSLATOR_BIN="$cand"; break; fi
+      done
+      ;;
+    auto)
+      for cand in \
+        "$ROOT_DIR/ikernel-bridge/dist/bin/a2x" \
+        "$ROOT_DIR/third_party/a2x/a2x" \
+        "$ROOT_DIR/ikernel-bridge/dist/bin/FEXInterpreter" \
+        "$ROOT_DIR/third_party/fex/FEXInterpreter" \
+        "$ROOT_DIR/ikernel-bridge/dist/bin/box64" \
+        "$ROOT_DIR/third_party/box64/box64"; do
+        if [[ -f "$cand" ]]; then RESOLVED_TRANSLATOR_BIN="$cand"; break; fi
+      done
+      ;;
+  esac
 fi
-if ! pgrep -f "ikernel-bridge/dist/bin/gpu-host" >/dev/null 2>&1; then
-  nohup "$ROOT_DIR/ikernel-bridge/dist/bin/gpu-host" --surface-ram 256 tcp:19500 \
-    </dev/null >"$ROOT_DIR/logs/gpu-host-catalina.log" 2>&1 &
-  sleep 1
+
+if [[ -n "$RESOLVED_TRANSLATOR_BIN" ]]; then
+  if [[ ! -f "$RESOLVED_TRANSLATOR_BIN" ]]; then
+    echo "[start-catalina-rosetta] Translator binary not found: $RESOLVED_TRANSLATOR_BIN" >&2
+    exit 2
+  fi
+  python3 - "$RESOLVED_TRANSLATOR_BIN" << 'ELFPY'
+import struct, sys
+
+path = sys.argv[1]
+with open(path, "rb") as f:
+    hdr = f.read(20)
+if len(hdr) >= 4 and hdr[:4] in (b"\xcf\xfa\xed\xfe", b"\xfe\xed\xfa\xcf", b"\xca\xfe\xba\xbe", b"\xbe\xba\xfe\xca", b"\xce\xfa\xed\xfe"):
+    sys.stderr.write(
+        f"[start-catalina-rosetta] ERROR: '{path}' is a macOS Mach-O binary.\n"
+        "Guest translation of ikernel-linux-x86_64 requires an AArch64 Linux ELF translator binary "
+        "(e.g. Linux ARM64 build of a2x, FEXInterpreter, box64, or qemu-x86_64-static).\n"
+        "Host-side Mach-O translators (such as AArchX/ocerz) target host macOS Mach-O binaries instead.\n"
+    )
+    sys.exit(2)
+if len(hdr) < 20 or hdr[:4] != b"\x7fELF" or hdr[4] != 2 or hdr[5] != 1:
+    sys.stderr.write(
+        f"[start-catalina-rosetta] ERROR: '{path}' is not a 64-bit little-endian Linux ELF binary.\n"
+        "Provide an AArch64 Linux ELF translator (EM_AARCH64=183) to run ikernel-linux-x86_64.\n"
+    )
+    sys.exit(2)
+e_machine = struct.unpack_from("<H", hdr, 18)[0]
+if e_machine != 183:
+    sys.stderr.write(
+        f"[start-catalina-rosetta] ERROR: '{path}' is Linux ELF e_machine={e_machine}, expected 183 (EM_AARCH64).\n"
+        "Guest translation inside the ARM64 Linux VM requires an AArch64 (arm64) Linux ELF translator binary.\n"
+    )
+    sys.exit(2)
+ELFPY
+  cp -f "$RESOLVED_TRANSLATOR_BIN" "$ROOT_DIR/tmp/rosetta_test/x86-translator"
+  chmod 755 "$ROOT_DIR/tmp/rosetta_test/x86-translator"
+  STAGED_TRANSLATOR_FLAG=1
+  echo "[start-catalina-rosetta] Staged ARM64 Linux ELF translator ($TRANSLATOR_MODE): $RESOLVED_TRANSLATOR_BIN"
+elif [[ "$TRANSLATOR_MODE" == "custom" ]]; then
+  echo "[start-catalina-rosetta] ERROR: --translator custom requires --translator-bin <arm64-linux-elf>" >&2
+  exit 2
+else
+  rm -f "$ROOT_DIR/tmp/rosetta_test/x86-translator"
+  echo "[start-catalina-rosetta] Translator mode: $TRANSLATOR_MODE (no host-staged binary; will resolve inside guest VM)"
+fi
+
+RUNNER_ROSETTA_ARGS=()
+case "$TRANSLATOR_MODE" in
+  a2x|fex|box64|qemu|custom)
+    RUNNER_ROSETTA_ARGS=(--no-rosetta)
+    ;;
+esac
+
+if [[ "$DRY_RUN_TRANSLATOR" -eq 0 ]]; then
+  rm -f "$ROOT_DIR/tmp/catalina-vm-ip.txt"
+
+  # Stop any prior Catalina Rosetta runner or conflicting ARM64 VM cleanly
+  pkill -f "rosetta-vz-runner" 2>/dev/null || true
+  pkill -f "ghostmac_catalina_bridge" 2>/dev/null || true
+  pkill -f "ikernel-debian-arm64" 2>/dev/null || true
+
+  # 1. Ensure native Apple Silicon Metal gpu-host is running (restart fresh for desktop mode so log is live)
+  export MACTOUCH_GPU_REGION_SHM="$ROOT_DIR/tmp/mactouch-gpu-region.bin"
+  export MACTOUCH_GPU_SHM="$ROOT_DIR/tmp/mactouch-gpu-surface-ram.bin"
+  if [[ "$LAUNCH_APP" == "desktop" || "$LAUNCH_APP" == "syspref" || "$LAUNCH_APP" == "calculator" || "$LAUNCH_APP" == "textedit" || "$LAUNCH_APP" == "safari" || -d "$DISK_PATH" ]]; then
+    pkill -f "ikernel-bridge/dist/bin/gpu-host" 2>/dev/null || true
+    sleep 0.5
+  fi
+  if ! pgrep -f "ikernel-bridge/dist/bin/gpu-host" >/dev/null 2>&1; then
+    nohup "$ROOT_DIR/ikernel-bridge/dist/bin/gpu-host" --surface-ram 256 tcp:19500 \
+      </dev/null >"$ROOT_DIR/logs/gpu-host-catalina.log" 2>&1 &
+    sleep 1
+  fi
 fi
 
 # 2. Ensure TCP bridge 0.0.0.0:19501 -> 127.0.0.1:19500 (GPU) and 127.0.0.1:27042 -> <vm-ip>:27042 (Panel)
@@ -110,15 +222,19 @@ threading.Thread(target=serve_panel, daemon=True).start()
 while True:
     time.sleep(3600)
 PY
-nohup python3 "$ROOT_DIR/tmp/ghostmac_catalina_bridge.py" "$ROOT_DIR/tmp/catalina-vm-ip.txt" \
-  </dev/null >"$ROOT_DIR/logs/catalina-tcp-bridge.log" 2>&1 &
-sleep 1
+if [[ "$DRY_RUN_TRANSLATOR" -eq 0 ]]; then
+  nohup python3 "$ROOT_DIR/tmp/ghostmac_catalina_bridge.py" "$ROOT_DIR/tmp/catalina-vm-ip.txt" \
+    </dev/null >"$ROOT_DIR/logs/catalina-tcp-bridge.log" 2>&1 &
+  sleep 1
+fi
 
 # 3. Attach Catalina image read-only, or share an extracted rootfs directory directly
 CATALINA_SHARE_DIR="/tmp/catalina_full_mnt"
 if [[ -d "$DISK_PATH" ]]; then
   CATALINA_SHARE_DIR="$(cd "$DISK_PATH" && pwd)"
   echo "[start-catalina-rosetta] Using rootfs directory: $CATALINA_SHARE_DIR"
+elif [[ "$DRY_RUN_TRANSLATOR" -eq 1 ]]; then
+  CATALINA_SHARE_DIR="$DISK_PATH"
 elif [[ -f "$DISK_PATH" ]]; then
   hdiutil detach /tmp/catalina_full_mnt -force >/dev/null 2>&1 || true
   hdiutil attach -readonly -nobrowse -mountpoint /tmp/catalina_full_mnt "$DISK_PATH" >/dev/null
@@ -276,13 +392,29 @@ if [ ! -f /mnt/root/var/root/Library/Preferences/com.apple.Terminal.plist ]; the
 <plist version=\"1.0\">
 <dict>
   <key>Shell</key>
-  <string>/bin/zsh</string>
+  <string>/bin/bash</string>
 </dict>
 </plist>
 TERMPLIST
   chown 0:0 /mnt/root/var/root/Library/Preferences/com.apple.Terminal.plist 2>/dev/null || true
   chmod 644 /mnt/root/var/root/Library/Preferences/com.apple.Terminal.plist 2>/dev/null || true
 fi
+# Avoid subshell stalls (path_helper/locale/uuidgen) during Terminal login shell startup in RAM overlay.
+cat << 'PROF' > /mnt/root/private/etc/profile
+export PATH=\"/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin\"
+export BASH_SILENCE_DEPRECATION_WARNING=1
+[ -r /etc/bashrc ] && . /etc/bashrc
+PROF
+cat << 'BASHRC' > /mnt/root/private/etc/bashrc
+[ -n \"\$PS1\" ] && PS1='\\h:\\W \\u\\$ '
+BASHRC
+cat << 'ZPROF' > /mnt/root/private/etc/zprofile
+export PATH=\"/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin\"
+ZPROF
+cat << 'ZSHRC' > /mnt/root/private/etc/zshrc
+PS1='%n@%m %1~ %# '
+ZSHRC
+chmod 644 /mnt/root/private/etc/profile /mnt/root/private/etc/bashrc /mnt/root/private/etc/zprofile /mnt/root/private/etc/zshrc 2>/dev/null || true
 (
   i=0
   while [ \$i -lt 90 ]; do
@@ -417,7 +549,7 @@ chmod +x /tmp/dhcp.sh
 udhcpc -i eth0 -n -q -s /tmp/dhcp.sh
 GW=\$(ip route | awk '/default/{print \$3}')
 echo "[guest] IP=\$(cat /mnt/host/catalina-vm-ip.txt 2>/dev/null) GW=\$GW"
-mount -t virtiofs rosetta /mnt/rosetta
+mount -t virtiofs rosetta /mnt/rosetta 2>/dev/null || true
 mount -t virtiofs catalina /mnt/catalina
 ln -sf /mnt/host/mactouch-gpu-region.bin /dev/mactouch_region
 ln -sf /mnt/host/mactouch-gpu-surface-ram.bin /dev/mactouch_surface
@@ -462,16 +594,89 @@ export GHOSTMAC_MODEL="$PROFILE_MODEL"
 export GHOSTMAC_CPU_BRAND="$PROFILE_CPU_BRAND"
 export GHOSTMAC_BOARD="$PROFILE_BOARD"
 export IDROID_PANEL_BIND=0.0.0.0
-exec /mnt/rosetta/rosetta /mnt/host/rosetta_test/ikernel-linux-x86_64 \\
+TRANSLATOR_MODE="$TRANSLATOR_MODE"
+TRANSLATOR_ARGS="$TRANSLATOR_ARGS"
+TRANSLATOR_CMD=""
+case "\$TRANSLATOR_MODE" in
+  rosetta)
+    [ -x /mnt/rosetta/rosetta ] && TRANSLATOR_CMD=/mnt/rosetta/rosetta
+    ;;
+  a2x)
+    if [ -x /mnt/host/rosetta_test/x86-translator ]; then
+      TRANSLATOR_CMD=/mnt/host/rosetta_test/x86-translator
+    elif command -v a2x >/dev/null 2>&1; then
+      TRANSLATOR_CMD="\$(command -v a2x)"
+    elif [ -x /usr/local/bin/a2x ]; then
+      TRANSLATOR_CMD=/usr/local/bin/a2x
+    fi
+    ;;
+  fex)
+    if [ -x /mnt/host/rosetta_test/x86-translator ]; then
+      TRANSLATOR_CMD=/mnt/host/rosetta_test/x86-translator
+    elif command -v FEXInterpreter >/dev/null 2>&1; then
+      TRANSLATOR_CMD="\$(command -v FEXInterpreter)"
+    fi
+    ;;
+  box64)
+    if [ -x /mnt/host/rosetta_test/x86-translator ]; then
+      TRANSLATOR_CMD=/mnt/host/rosetta_test/x86-translator
+    elif command -v box64 >/dev/null 2>&1; then
+      TRANSLATOR_CMD="\$(command -v box64)"
+    fi
+    ;;
+  qemu)
+    if [ -x /mnt/host/rosetta_test/x86-translator ]; then
+      TRANSLATOR_CMD=/mnt/host/rosetta_test/x86-translator
+    elif command -v qemu-x86_64-static >/dev/null 2>&1; then
+      TRANSLATOR_CMD="\$(command -v qemu-x86_64-static)"
+    elif command -v qemu-x86_64 >/dev/null 2>&1; then
+      TRANSLATOR_CMD="\$(command -v qemu-x86_64)"
+    fi
+    ;;
+  custom)
+    [ -x /mnt/host/rosetta_test/x86-translator ] && TRANSLATOR_CMD=/mnt/host/rosetta_test/x86-translator
+    ;;
+  auto)
+    if [ -x /mnt/rosetta/rosetta ]; then
+      TRANSLATOR_CMD=/mnt/rosetta/rosetta
+    elif [ -x /mnt/host/rosetta_test/x86-translator ]; then
+      TRANSLATOR_CMD=/mnt/host/rosetta_test/x86-translator
+    elif command -v a2x >/dev/null 2>&1; then
+      TRANSLATOR_CMD="\$(command -v a2x)"
+    elif command -v FEXInterpreter >/dev/null 2>&1; then
+      TRANSLATOR_CMD="\$(command -v FEXInterpreter)"
+    elif command -v box64 >/dev/null 2>&1; then
+      TRANSLATOR_CMD="\$(command -v box64)"
+    elif command -v qemu-x86_64-static >/dev/null 2>&1; then
+      TRANSLATOR_CMD="\$(command -v qemu-x86_64-static)"
+    elif command -v qemu-x86_64 >/dev/null 2>&1; then
+      TRANSLATOR_CMD="\$(command -v qemu-x86_64)"
+    fi
+    ;;
+esac
+if [ -z "\$TRANSLATOR_CMD" ]; then
+  echo "[guest] ERROR: No x86_64->ARM64 translator available for mode=\$TRANSLATOR_MODE." >/mnt/host/catalina-launchd.log
+  echo "[guest] Hint: On macOS 28+ without Rosetta 2, pass --translator a2x --translator-bin <arm64-linux-elf> (or install a2x/FEXInterpreter/box64)." >>/mnt/host/catalina-launchd.log
+  exit 127
+fi
+echo "[guest] x86_64 translator: \$TRANSLATOR_CMD (mode=\$TRANSLATOR_MODE)"
+echo "[guest] x86_64 translator: \$TRANSLATOR_CMD (mode=\$TRANSLATOR_MODE)" >/mnt/host/catalina-launchd.log
+# shellcheck disable=SC2086
+exec "\$TRANSLATOR_CMD" \$TRANSLATOR_ARGS /mnt/host/rosetta_test/ikernel-linux-x86_64 \\
   --root /mnt/root --scratch /tmp/ik_s \\
   --panel "${PROFILE_PANEL_WIDTH}x${PROFILE_PANEL_HEIGHT}@${PROFILE_PANEL_PPI}" \\
   --panel-port 27042 \\
   --gpu "tcp:\$GW:19501" \\
-  /sbin/launchd >/mnt/host/catalina-launchd.log 2>&1
+  /sbin/launchd >>/mnt/host/catalina-launchd.log 2>&1
 EOF
 chmod +x "$ROOT_DIR/tmp/rosetta_test/guest-boot-catalina.sh"
 
-# 5. Launch Apple Linux Rosetta 2 VM (raise host fd limit so virtiofs never hits EIO under launchd)
+if [[ "$DRY_RUN_TRANSLATOR" -eq 1 ]]; then
+  echo "[start-catalina-rosetta] DRY_RUN_OK mode=$TRANSLATOR_MODE staged=$STAGED_TRANSLATOR_FLAG rosetta_args='${RUNNER_ROSETTA_ARGS[*]-}' guest_script=$ROOT_DIR/tmp/rosetta_test/guest-boot-catalina.sh"
+  exit 0
+fi
+
+# 5. Launch Linux VM with Apple Rosetta 2 (auto/rosetta) or third-party x86_64 translator (a2x/fex/box64/qemu/custom)
 ulimit -n 8192 2>/dev/null || true
 nohup bash -c '
 ulimit -n 8192 2>/dev/null || true
@@ -488,7 +693,7 @@ ulimit -n 8192 2>/dev/null || true
   --cmdline "console=hvc0 rdinit=/bin/sh" \
   --share "'"$ROOT_DIR"'/tmp" \
   --ro-share "catalina:'"$CATALINA_SHARE_DIR"'" \
-  --cpus 4 --ram-gb "'"$RAM_GB"'"
+  --cpus 4 --ram-gb "'"$RAM_GB"'" '"${RUNNER_ROSETTA_ARGS[*]-}"'
 ' </dev/null >"$ROOT_DIR/logs/catalina-rosetta-vm.log" 2>&1 &
 
-echo "[start-catalina-rosetta] Catalina Rosetta 2 VM launched (PID $!)"
+echo "[start-catalina-rosetta] Catalina VM launched (PID $!, translator=$TRANSLATOR_MODE)"

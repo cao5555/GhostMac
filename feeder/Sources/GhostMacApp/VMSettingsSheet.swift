@@ -96,6 +96,47 @@ struct VMSettingsSheet: View {
                     }
                 }
 
+                if editor.vm.macOSVersion.contains("10.15") || editor.vm.macOSVersion.contains("10.14") || editor.vm.macOSVersion.contains("x86_64") {
+                    Section("x86_64 Binary Translator (macOS 28+ Ready)") {
+                        let backend = editor.vm.effectiveX86Translator
+                        Picker(
+                            "Translator",
+                            selection: Binding(
+                                get: { editor.vm.effectiveX86Translator },
+                                set: { editor.vm.x86Translator = $0 }
+                            )
+                        ) {
+                            ForEach(X86TranslatorBackend.allCases) { t in
+                                Text(t.label).tag(t)
+                            }
+                        }
+                        if backend != .auto && backend != .rosetta {
+                            HStack {
+                                TextField(
+                                    "Translator Binary Path (ARM64 Linux ELF)",
+                                    text: Binding(
+                                        get: { editor.vm.effectiveCustomTranslatorPath },
+                                        set: { editor.vm.customTranslatorPath = $0.isEmpty ? nil : $0 }
+                                    )
+                                )
+                                Button("Browse…") {
+                                    let panel = NSOpenPanel()
+                                    panel.canChooseFiles = true
+                                    panel.canChooseDirectories = false
+                                    panel.allowsMultipleSelection = false
+                                    panel.prompt = "Select"
+                                    if panel.runModal() == .OK, let url = panel.url {
+                                        editor.vm.customTranslatorPath = url.path
+                                    }
+                                }
+                            }
+                            Text("For macOS 28+ without Rosetta 2, provide an AArch64 Linux ELF binary (e.g. a2x, FEXInterpreter, box64, or qemu-x86_64-static) to translate ikernel-linux-x86_64 inside the Linux VM.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+
                 Section("Diagnostics") {
                     Button {
                         store.exportLogs(for: editor.vm)

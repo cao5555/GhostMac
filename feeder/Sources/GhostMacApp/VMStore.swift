@@ -473,8 +473,19 @@ final class VMStore: ObservableObject {
         }
 
         let isX86Legacy = vm.macOSVersion.contains("10.15") || vm.macOSVersion.contains("10.14") || vm.macOSVersion.contains("x86_64")
+        let translatorArgs: String
+        if isX86Legacy {
+            let bin = vm.effectiveCustomTranslatorPath.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !bin.isEmpty {
+                translatorArgs = " --translator \"\(vm.effectiveX86Translator.rawValue)\" --translator-bin \"\(bin)\""
+            } else {
+                translatorArgs = " --translator \"\(vm.effectiveX86Translator.rawValue)\""
+            }
+        } else {
+            translatorArgs = ""
+        }
         let launcherScript = isX86Legacy
-            ? "\"\(root)/scripts/start-catalina-rosetta.sh\" --profile \"\(profilePath)\" --ram-gb \(vm.memoryGB) --disk \"\(vm.diskImagePath)\""
+            ? "\"\(root)/scripts/start-catalina-rosetta.sh\" --profile \"\(profilePath)\" --ram-gb \(vm.memoryGB) --disk \"\(vm.diskImagePath)\"\(translatorArgs)"
             : "\"\(root)/scripts/start-ikernel-stack.sh\" --no-tablet --profile \"\(profilePath)\""
         let cmd = """
         export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"

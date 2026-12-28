@@ -32,6 +32,28 @@ enum GPUOptimizationProfile: String, Codable, CaseIterable, Identifiable {
     }
 }
 
+enum X86TranslatorBackend: String, Codable, CaseIterable, Identifiable {
+    case auto = "auto"
+    case rosetta = "rosetta"
+    case a2x = "a2x"
+    case fex = "fex"
+    case box64 = "box64"
+    case qemu = "qemu"
+    case custom = "custom"
+    var id: String { rawValue }
+    var label: String {
+        switch self {
+        case .auto: return "Auto (Rosetta 2 -> a2x / FEX / Box64)"
+        case .rosetta: return "Apple Rosetta 2 (macOS <= 27)"
+        case .a2x: return "a2x (Third-Party Open-Source)"
+        case .fex: return "FEX-Emu (Open-Source)"
+        case .box64: return "Box64 (Open-Source)"
+        case .qemu: return "QEMU User-Mode (Fallback)"
+        case .custom: return "Custom Translator Binary…"
+        }
+    }
+}
+
 enum StartupBehavior: String, Codable, CaseIterable, Identifiable {
     case lastOpened = "lastOpened"
     case specificVM = "specificVM"
@@ -282,9 +304,19 @@ struct GhostVMConfig: Identifiable, Codable, Hashable {
     var panelPPI: Int
     var dynamicIsland: DynamicIslandMode
     var gpuOptimization: GPUOptimizationProfile = .auto
+    var x86Translator: X86TranslatorBackend? = nil
+    var customTranslatorPath: String? = nil
     var diskImagePath: String
     var panelPort: Int = 27042
     var createdAt: Date = Date()
+
+    var effectiveX86Translator: X86TranslatorBackend {
+        x86Translator ?? .auto
+    }
+
+    var effectiveCustomTranslatorPath: String {
+        customTranslatorPath ?? ""
+    }
 
     static func defaultTouchMac(diskPath: String = "") -> GhostVMConfig {
         GhostVMConfig(

@@ -20,7 +20,7 @@ final class VMDelegate: NSObject, VZVirtualMachineDelegate {
 }
 
 func usage() -> Never {
-    fputs("Usage: rosetta-vz-runner --disk <raw.img> [--kernel <vmlinuz> --initrd <initrd> --cmdline <args>] [--share <host_dir>] [--cpus N] [--ram-gb N]\n", stderr)
+    fputs("Usage: rosetta-vz-runner --disk <raw.img> [--kernel <vmlinuz> --initrd <initrd> --cmdline <args>] [--share <host_dir>] [--ro-share <tag:dir>] [--cpus N] [--ram-gb N] [--no-rosetta] [--check]\n", stderr)
     exit(2)
 }
 
@@ -33,12 +33,14 @@ var roShares: [(String, String)] = []
 var cpus = 4
 var ramGB = 4
 var checkOnly = false
+var disableRosetta = false
 
 var i = 1
 let args = CommandLine.arguments
 while i < args.count {
     switch args[i] {
     case "--check": checkOnly = true; i += 1
+    case "--no-rosetta": disableRosetta = true; i += 1
     case "--disk": guard i + 1 < args.count else { usage() }; diskPath = args[i + 1]; i += 2
     case "--kernel": guard i + 1 < args.count else { usage() }; kernelPath = args[i + 1]; i += 2
     case "--initrd": guard i + 1 < args.count else { usage() }; initrdPath = args[i + 1]; i += 2
@@ -58,6 +60,10 @@ while i < args.count {
 let rosettaAvail = VZLinuxRosettaDirectoryShare.availability
 fputs("[rosetta-vz] VZLinuxRosettaDirectoryShare availability = \(rosettaAvail.rawValue) (installed=\(rosettaAvail == .installed))\n", stderr)
 if checkOnly {
+    if disableRosetta {
+        print("ROSETTA_VZ_DISABLED")
+        exit(0)
+    }
     if rosettaAvail == .installed {
         print("ROSETTA_VZ_READY")
         exit(0)
@@ -111,12 +117,14 @@ config.serialPorts = [serial]
 config.entropyDevices = [VZVirtioEntropyDeviceConfiguration()]
 
 var fsDevices: [VZDirectorySharingDeviceConfiguration] = []
-if rosettaAvail == .installed {
+if !disableRosetta && rosettaAvail == .installed {
     let rosettaShare = try VZLinuxRosettaDirectoryShare()
     let rosettaFS = VZVirtioFileSystemDeviceConfiguration(tag: "rosetta")
     rosettaFS.share = rosettaShare
     fsDevices.append(rosettaFS)
     fputs("[rosetta-vz] Attached virtiofs tag='rosetta' (Apple Linux Rosetta 2)\n", stderr)
+} else {
+    fputs("[rosetta-vz] Rosetta disabled or unavailable; using guest/third-party x86_64 translator\n", stderr)
 }
 if let hostDir = sharePath {
     let dirShare = VZSingleDirectoryShare(directory: VZSharedDirectory(url: URL(fileURLWithPath: hostDir), readOnly: false))
@@ -144,7 +152,7 @@ DispatchQueue.main.async {
     vm.start { result in
         switch result {
         case .success:
-            fputs("[rosetta-vz] VM started (cpus=\(config.cpuCount), ram=\(ramGB)GB, rosetta=\(rosettaAvail == .installed))\n", stderr)
+            fputs("[rosetta-vz] VM started (cpus=\(config.cpuCount), ram=\(ramGB)GB, rosetta=\(!disableRosetta && rosettaAvail == .installed))\n", stderr)
         case .failure(let err):
             let ns = err as NSError
             fputs("[rosetta-vz] Failed to start VM: \(ns.domain) code=\(ns.code) \(ns.localizedDescription) userInfo=\(ns.userInfo)\n", stderr)
