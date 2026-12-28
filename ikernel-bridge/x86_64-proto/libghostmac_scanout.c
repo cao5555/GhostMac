@@ -24,6 +24,7 @@ extern void ghostmac_backdrop_ensure(void);
 extern void ghostmac_backdrop_handle_hover(double cg_x, double cg_y);
 extern int ghostmac_backdrop_handle_click(double cg_x, double cg_y);
 extern void* ghostmac_menubar_window(void);
+extern void* ghostmac_popup_window(void);
 extern void ghostmac_menubar_ensure(void);
 extern int ghostmac_menubar_handle_click(double cg_x, double cg_y);
 
@@ -184,18 +185,33 @@ static void activate_self_on_main(void* ctx) {
     ghostmac_menubar_ensure();
     void* backdrop = ghostmac_backdrop_window();
     void* menubar = ghostmac_menubar_window();
+    void* popup = ghostmac_popup_window();
     if (backdrop && fn_msg1_obj) fn_msg1_obj(backdrop, fn_sel("orderBack:"), NULL);
     void* wins = fn_msg0(app, fn_sel("windows"));
     unsigned long n = wins ? fn_msg0_ul(wins, fn_sel("count")) : 0;
+    long (*fn_msg0_l)(void*, void*) = dlsym(RTLD_DEFAULT, "objc_msgSend");
     void* sel_idx = fn_sel("objectAtIndex:");
     void* sel_vis = fn_sel("isVisible");
+    void* sel_lvl = fn_sel("level");
+    void* sel_resp = fn_sel("respondsToSelector:");
+    signed char (*fn_resp)(void*, void*, void*) = dlsym(RTLD_DEFAULT, "objc_msgSend");
+    void* del = fn_msg0(app, fn_sel("delegate"));
+    if (del && fn_resp) {
+        void* sel_show_sp = fn_sel("showSearchWindow");
+        if (fn_resp(del, sel_resp, sel_show_sp)) {
+            fprintf(stderr, "[scanout] calling -[SPAppDelegate showSearchWindow] on focus\n");
+            fflush(stderr);
+            fn_msg0(del, sel_show_sp);
+        }
+    }
     for (unsigned long i = 0; i < n; i++) {
         void* w = fn_msg1_idx(wins, sel_idx, i);
-        if (w && w != backdrop && w != menubar && fn_msg0_b(w, sel_vis)) {
-            if (fn_msg1_obj) fn_msg1_obj(w, fn_sel("makeKeyAndOrderFront:"), NULL);
-            fn_msg0(w, fn_sel("orderFrontRegardless"));
-            fn_msg0(w, fn_sel("display"));
-        }
+        if (!w || w == backdrop || w == menubar || w == popup || !fn_msg0_b(w, sel_vis)) continue;
+        long lvl = fn_msg0_l ? fn_msg0_l(w, sel_lvl) : 0;
+        if (lvl < 0 || lvl >= 25) continue;
+        if (fn_msg1_obj) fn_msg1_obj(w, fn_sel("makeKeyAndOrderFront:"), NULL);
+        fn_msg0(w, fn_sel("orderFrontRegardless"));
+        fn_msg0(w, fn_sel("display"));
     }
     if (backdrop && fn_msg1_obj) fn_msg1_obj(backdrop, fn_sel("orderBack:"), NULL);
     if (menubar) fn_msg0(menubar, fn_sel("orderFrontRegardless"));
@@ -258,11 +274,13 @@ static void dispatch_mouse_item(const struct MouseDispatch* md) {
 
         void* hit_win = NULL;
         CGRect hit_frame = {{0, 0}, {0, 0}};
+        long hit_lvl = -999999;
         void* backdrop = ghostmac_backdrop_window();
         void* menubar = ghostmac_menubar_window();
-        if (md->ev_type == 1 /* LeftMouseDown */ && md->cg_y <= 24.0) {
+        void* popup = ghostmac_popup_window();
+        if (md->ev_type == 1 /* LeftMouseDown */) {
             if (ghostmac_menubar_handle_click(md->cg_x, md->cg_y)) {
-                fprintf(stderr, "[scanout] click hit=menubar (%.1f,%.1f) ev=%d\n",
+                fprintf(stderr, "[scanout] click hit=menubar/popup (%.1f,%.1f) ev=%d\n",
                         md->cg_x, md->cg_y, (int)md->ev_num);
                 fflush(stderr);
                 return;
@@ -271,18 +289,24 @@ static void dispatch_mouse_item(const struct MouseDispatch* md) {
         void* sel_vis = fn_sel("isVisible");
         void* sel_idx = fn_sel("objectAtIndex:");
         void* sel_frame = fn_sel("frame");
+        void* sel_lvl = fn_sel("level");
+        // Pick highest window.level, top z-order wins ties.
         for (unsigned long i = n; i > 0; i--) {
             void* w = fn_msg1_idx(wins, sel_idx, i - 1);
-            if (!w || w == backdrop || w == menubar || !fn_msg0_b(w, sel_vis)) continue;
+            if (!w || w == backdrop || w == menubar || w == popup || !fn_msg0_b(w, sel_vis)) continue;
             CGRect f = fn_frame(w, sel_frame);
             if (ns_x >= f.origin.x && ns_x <= f.origin.x + f.size.width &&
                 ns_y >= f.origin.y && ns_y <= f.origin.y + f.size.height) {
-                hit_win = w;
-                hit_frame = f;
-                break;
+                long lvl = fn_msg0_l(w, sel_lvl);
+                if (!hit_win || lvl > hit_lvl) {
+                    hit_win = w;
+                    hit_frame = f;
+                    hit_lvl = lvl;
+                }
             }
         }
-        if (hit_win && md->ev_type == 1 /* LeftMouseDown */) {
+        if (hit_win && hit_lvl == 0 && hit_frame.size.height >= 40.0 &&
+            hit_frame.size.width < g_disp_w - 10.0 && md->ev_type == 1 /* LeftMouseDown */) {
             double lx = ns_x - hit_frame.origin.x;
             double ly = ns_y - hit_frame.origin.y;
             if (ly >= hit_frame.size.height - 24.0 && lx >= 70.0) {
@@ -306,9 +330,10 @@ static void dispatch_mouse_item(const struct MouseDispatch* md) {
         }
         if (!hit_win && app) {
             void* kw = fn_msg0(app, fn_sel("keyWindow"));
-            if (kw && kw != backdrop && kw != menubar) {
+            if (kw && kw != backdrop && fn_msg0_l(kw, sel_lvl) == 0) {
                 hit_win = kw;
                 hit_frame = fn_frame(hit_win, sel_frame);
+                hit_lvl = 0;
             }
         }
         if (hit_win && ev_cls) {
@@ -533,20 +558,24 @@ static void tick_main_ui(void* ctx) {
         void* sel_snd = fn_sel("setNeedsDisplay:");
         void* sel_resp = fn_sel("respondsToSelector:");
         signed char (*fn_resp)(void*, void*, void*) = dlsym(RTLD_DEFAULT, "objc_msgSend");
+        long (*fn_msg0_l)(void*, void*) = dlsym(RTLD_DEFAULT, "objc_msgSend");
+        void* sel_lvl = fn_sel("level");
         void* backdrop = ghostmac_backdrop_window();
         void* menubar = ghostmac_menubar_window();
+        void* popup = ghostmac_popup_window();
         int has_visible = 0;
         for (unsigned long i = 0; i < n; i++) {
             void* w = fn_msg1_idx(wins, sel_idx, i);
-            if (w && w != backdrop && w != menubar && fn_msg0_b(w, sel_vis)) {
-                has_visible = 1;
-                if (g_activated) {
-                    void* fr = fn_msg0(w, sel_fr);
-                    if (fr && fn_resp && fn_resp(fr, sel_resp, sel_snd)) {
-                        fn_msg1_bool(fr, sel_snd, 1);
-                    }
-                    fn_msg0(w, sel_disp);
+            if (!w || w == backdrop || w == menubar || w == popup || !fn_msg0_b(w, sel_vis)) continue;
+            long lvl = fn_msg0_l ? fn_msg0_l(w, sel_lvl) : 0;
+            if (lvl < 0 || lvl >= 25) continue;
+            has_visible = 1;
+            if (g_activated) {
+                void* fr = fn_msg0(w, sel_fr);
+                if (fr && fn_resp && fn_resp(fr, sel_resp, sel_snd)) {
+                    fn_msg1_bool(fr, sel_snd, 1);
                 }
+                fn_msg0(w, sel_disp);
             }
         }
         if (g_activated && has_visible) {
@@ -579,9 +608,14 @@ static void tick_main_ui(void* ctx) {
             fprintf(stderr, "[scanout] tick=%d wins=%lu visible=%d activated=%d delegate=%s\n",
                     g_ticks, n, has_visible, g_activated, dname);
             fflush(stderr);
-            if (!has_visible && g_ticks == 15 && !g_reopened && del && fn_resp) {
+            if (!has_visible && g_ticks == 15 && del && fn_resp) {
+                void* sel_show_sp = fn_sel("showSearchWindow");
                 void* sel_reopen = fn_sel("applicationShouldHandleReopen:hasVisibleWindows:");
-                if (fn_resp(del, sel_resp, sel_reopen)) {
+                if (fn_resp(del, sel_resp, sel_show_sp)) {
+                    fprintf(stderr, "[scanout] calling -[SPAppDelegate showSearchWindow]\n");
+                    fflush(stderr);
+                    fn_msg0(del, sel_show_sp);
+                } else if (!g_reopened && fn_resp(del, sel_resp, sel_reopen)) {
                     signed char (*fn_reopen)(void*, void*, void*, signed char) = dlsym(RTLD_DEFAULT, "objc_msgSend");
                     g_reopened = 1;
                     fprintf(stderr, "[scanout] calling applicationShouldHandleReopen:hasVisibleWindows:NO\n");
@@ -613,9 +647,9 @@ static void tick_main_ui(void* ctx) {
                 void* sel_space = fn_sel("isOnActiveSpace");
                 void* sel_key = fn_sel("isKeyWindow");
                 void* sel_wnum = fn_sel("windowNumber");
-                for (unsigned long i = 0; i < n && i < 8; i++) {
+                for (unsigned long i = 0; i < n && i < 12; i++) {
                     void* w = fn_msg1_idx(wins, sel_idx, i);
-                    if (!w || w == backdrop || w == menubar) continue;
+                    if (!w || w == backdrop || w == menubar || w == popup) continue;
                     int vis = fn_msg0_b(w, sel_vis) ? 1 : 0;
                     int spc = fn_msg0_b(w, sel_space) ? 1 : 0;
                     int key = fn_msg0_b(w, sel_key) ? 1 : 0;
@@ -628,7 +662,7 @@ static void tick_main_ui(void* ctx) {
                         fprintf(stderr, "[scanout] win[%lu] cls=%s wnum=%ld vis=%d spc=%d key=%d lvl=%ld alpha=%.2f frame=(%.0f,%.0f %.0fx%.0f)\n",
                                 i, wcls, wnum, vis, spc, key, lvl, alpha, f.origin.x, f.origin.y, f.size.width, f.size.height);
                     }
-                    if (vis) {
+                    if (vis && lvl >= 0 && lvl < 25) {
                         if (fn_msg1_d && alpha < 0.99) fn_msg1_d(w, fn_sel("setAlphaValue:"), 1.0);
                         if (fn_msg1_obj) fn_msg1_obj(w, fn_sel("makeKeyAndOrderFront:"), NULL);
                         fn_msg0(w, fn_sel("orderFrontRegardless"));
