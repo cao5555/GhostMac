@@ -9,6 +9,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <sys/file.h>
 #include <sys/mman.h>
 #include <unistd.h>
 
@@ -361,6 +362,18 @@ static void* scanout_thread(void* arg) {
     }
     fprintf(stderr, "[scanout] main display=%u %zux%zu\n", d, fn_w(d), fn_h(d)); fflush(stderr);
 
+    int lock_fd = open("/private/tmp/ghostmac_scanout.lock", O_CREAT | O_RDWR, 0666);
+    int is_scanout_owner = (lock_fd >= 0 && flock(lock_fd, LOCK_EX | LOCK_NB) == 0) ? 1 : 0;
+    if (!is_scanout_owner && lock_fd >= 0) {
+        close(lock_fd);
+        lock_fd = -1;
+    }
+    fprintf(stderr, "[scanout] role=%s\n", is_scanout_owner ? "primary-owner" : "secondary-app");
+    fflush(stderr);
+
+    if (is_scanout_owner) {
+        // primary owner runs full scanout loop + pointer_thread
+    }
     uint32_t (*fn_cid)(void) = dlsym(RTLD_DEFAULT, "CGSMainConnectionID");
     if (!fn_cid) fn_cid = dlsym(RTLD_DEFAULT, "SLSMainConnectionID");
     void (*fn_en)(uint32_t) = dlsym(RTLD_DEFAULT, "SLSInitialEnableOfDisplayUpdates");
@@ -375,10 +388,13 @@ static void* scanout_thread(void* arg) {
 
     g_disp_w = (double)fn_w(d);
     g_disp_h = (double)fn_h(d);
-    pthread_t pth;
-    if (pthread_create(&pth, NULL, pointer_thread, cg) == 0) pthread_detach(pth);
+    if (is_scanout_owner) {
+        pthread_t pth;
+        if (pthread_create(&pth, NULL, pointer_thread, cg) == 0) pthread_detach(pth);
+    }
 
     CGRect bounds = {{0.0, 0.0}, {g_disp_w, g_disp_h}};
+    int flushed_20 = 0, flushed_40 = 0;
     for (int iter = 0;; iter++) {
         if (fn_dispatch_async_f && main_q && (g_activated || (iter % 5) == 4)) {
             int expected = 0;
@@ -386,17 +402,28 @@ static void* scanout_thread(void* arg) {
                 fn_dispatch_async_f(main_q, NULL, tick_main_ui);
             }
         }
-        void* img = fn_wlist(bounds, 1u /* kCGWindowListOptionOnScreenOnly */, 0u, 0u);
-        if (!img && fn_disp_img) img = fn_disp_img(d);
-        if (img) {
-            void* dp = fn_get_dp(img);
-            if (dp) {
-                void* data = fn_copy_data(dp);
-                if (data) fn_cf_rel(data);
-            }
-            fn_img_rel(img);
+        int do_flush = is_scanout_owner;
+        if (!is_scanout_owner) {
+            if (!flushed_20 && g_ticks >= 20) { flushed_20 = 1; do_flush = 1; }
+            else if (!flushed_40 && g_ticks >= 40) { flushed_40 = 1; do_flush = 1; }
         }
-        usleep(120000);  // ~8 FPS live scanout & displayIfNeeded flush without starving Rosetta startup
+        if (do_flush) {
+            void* img = fn_wlist(bounds, 1u /* kCGWindowListOptionOnScreenOnly */, 0u, 0u);
+            if (!img && fn_disp_img) img = fn_disp_img(d);
+            if (img) {
+                void* dp = fn_get_dp(img);
+                if (dp) {
+                    void* data = fn_copy_data(dp);
+                    if (data) fn_cf_rel(data);
+                }
+                fn_img_rel(img);
+            }
+        }
+        if (is_scanout_owner) {
+            usleep(120000);  // ~8 FPS live scanout & displayIfNeeded flush without starving Rosetta startup
+        } else {
+            usleep(g_ticks < 45 ? 120000 : 500000);
+        }
     }
     return NULL;
 }

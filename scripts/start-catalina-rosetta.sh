@@ -415,11 +415,59 @@ cat << 'ZSHRC' > /mnt/root/private/etc/zshrc
 PS1='%n@%m %1~ %# '
 ZSHRC
 chmod 644 /mnt/root/private/etc/profile /mnt/root/private/etc/bashrc /mnt/root/private/etc/zprofile /mnt/root/private/etc/zshrc 2>/dev/null || true
+# Install /usr/local/bin/ghostmac-open so users can launch additional Catalina GUI apps from Terminal
+# with libghostmac_scanout.dylib (secondary-app role via flock, zero duplicate scanout loops).
+mkdir -p /mnt/root/usr/local/bin
+cat << 'GMOPEN' > /mnt/root/usr/local/bin/ghostmac-open
+#!/bin/sh
+if [ \"\$#\" -lt 1 ] || [ \"\$1\" = \"--list\" ]; then
+  echo \"=== /System/Applications ===\"
+  for a in /System/Applications/*.app; do [ -d \"\$a\" ] && echo \"  \${a##*/}\"; done
+  echo \"=== /System/Applications/Utilities ===\"
+  for a in /System/Applications/Utilities/*.app; do [ -d \"\$a\" ] && echo \"  \${a##*/}\"; done
+  exit 0
+fi
+TARGET=\"\$1\"
+shift || true
+APP=\"\"
+EXE=\"\"
+if [ -f \"\$TARGET\" ] && [ -x \"\$TARGET\" ]; then
+  EXE=\"\$TARGET\"
+else
+  for cand in \"\$TARGET\" \"\$TARGET.app\" \"/System/Applications/\$TARGET.app\" \"/System/Applications/Utilities/\$TARGET.app\" \"/Applications/\$TARGET.app\"; do
+    if [ -d \"\$cand\" ] && [ -f \"\$cand/Contents/Info.plist\" ]; then
+      APP=\"\$cand\"
+      break
+    fi
+  done
+  if [ -z \"\$APP\" ]; then
+    echo \"[ghostmac-open] App not found: \$TARGET\" >&2
+    exit 1
+  fi
+  BINNAME=\$(/usr/bin/awk '
+    /<key>CFBundleExecutable<\\/key>/ { found=1; next }
+    found && /<string>/ {
+      sub(/^.*<string>/, \"\"); sub(/<\\/string>.*\$/, \"\"); print; exit
+    }
+  ' \"\$APP/Contents/Info.plist\")
+  if [ -z \"\$BINNAME\" ]; then
+    echo \"[ghostmac-open] Could not determine CFBundleExecutable in \$APP\" >&2
+    exit 1
+  fi
+  EXE=\"\$APP/Contents/MacOS/\$BINNAME\"
+fi
+LOG=\"/private/tmp/ghostmac_app_\$\$.log\"
+DYLD_INSERT_LIBRARIES=/usr/local/lib/libghostmac_scanout.dylib \\
+  CI_ENABLE_CL_CPU=0 XTYPE_IGNORE_SERVER=1 OS_INSTALL=1 HOME=/var/root \\
+  \"\$EXE\" \"\$@\" >\"\$LOG\" 2>&1 &
+echo \"[ghostmac-open] Launched \${APP:-\$EXE} (PID \$!) log=\$LOG\"
+GMOPEN
+chmod 755 /mnt/root/usr/local/bin/ghostmac-open 2>/dev/null || true
 (
   i=0
-  while [ \$i -lt 90 ]; do
+  while [ \$i -lt 180 ]; do
     [ -e /mnt/root/private/var/run/systemkeychaincheck.done ] || { : > /mnt/root/private/var/run/systemkeychaincheck.done; chmod 644 /mnt/root/private/var/run/systemkeychaincheck.done; }
-    if [ \$i -eq 15 ] || [ \$i -eq 25 ] || [ \$i -eq 40 ] || [ \$i -eq 55 ] || [ \$i -eq 75 ]; then
+    if [ \$i -gt 0 ] && [ \$((i % 15)) -eq 0 ]; then
       {
         echo \"=== SNAPSHOT i=\$i ===\"
         ps
@@ -429,6 +477,11 @@ chmod 644 /mnt/root/private/etc/profile /mnt/root/private/etc/bashrc /mnt/root/p
         cat /mnt/root/private/tmp/ws.log 2>/dev/null || echo \"(none)\"
         echo \"=== ghostmac_session.log ===\"
         cat /mnt/root/private/tmp/ghostmac_session.log 2>/dev/null || echo \"(none)\"
+        for lf in /mnt/root/private/tmp/ghostmac_app_*.log; do
+          [ -f \"\$lf\" ] || continue
+          echo \"=== \$lf ===\"
+          cat \"\$lf\" 2>/dev/null || true
+        done
       } > /mnt/host/catalina-session-diag.txt 2>&1
     fi
     sleep 1
