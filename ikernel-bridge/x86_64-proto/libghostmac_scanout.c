@@ -27,6 +27,7 @@ struct GhostMacPtrShm {
 static atomic_int g_tick_pending = 0;
 static int g_activated = 0;
 static int g_ticks = 0;
+static int g_reopened = 0;
 static double g_disp_w = 3072.0;
 static double g_disp_h = 1920.0;
 
@@ -259,6 +260,72 @@ static void tick_main_ui(void* ctx) {
             g_activated = 1;
             fn_msg1_bool(app, fn_sel("activateIgnoringOtherApps:"), 1);
         }
+        if (app && (g_ticks == 15 || g_ticks == 25 || g_ticks == 35)) {
+            const char* (*fn_cls_name)(void*) = dlsym(RTLD_DEFAULT, "object_getClassName");
+            void* del = fn_msg0(app, fn_sel("delegate"));
+            const char* dname = (del && fn_cls_name) ? fn_cls_name(del) : "(nil)";
+            fprintf(stderr, "[scanout] tick=%d wins=%lu visible=%d activated=%d delegate=%s\n",
+                    g_ticks, n, has_visible, g_activated, dname);
+            fflush(stderr);
+            if (!has_visible && g_ticks == 15 && !g_reopened && del && fn_resp) {
+                void* sel_reopen = fn_sel("applicationShouldHandleReopen:hasVisibleWindows:");
+                if (fn_resp(del, sel_resp, sel_reopen)) {
+                    signed char (*fn_reopen)(void*, void*, void*, signed char) = dlsym(RTLD_DEFAULT, "objc_msgSend");
+                    g_reopened = 1;
+                    fprintf(stderr, "[scanout] calling applicationShouldHandleReopen:hasVisibleWindows:NO\n");
+                    fflush(stderr);
+                    fn_reopen(del, sel_reopen, app, 0);
+                }
+            } else if (!has_visible && g_ticks == 25 && del && fn_resp) {
+                void* sel_untitled = fn_sel("applicationOpenUntitledFile:");
+                if (fn_resp(del, sel_resp, sel_untitled)) {
+                    signed char (*fn_open)(void*, void*, void*) = dlsym(RTLD_DEFAULT, "objc_msgSend");
+                    fprintf(stderr, "[scanout] calling applicationOpenUntitledFile:\n");
+                    fflush(stderr);
+                    fn_open(del, sel_untitled, app);
+                } else {
+                    signed char (*fn_send_act)(void*, void*, void*, void*, void*) = dlsym(RTLD_DEFAULT, "objc_msgSend");
+                    fprintf(stderr, "[scanout] sending newDocument: action\n");
+                    fflush(stderr);
+                    fn_send_act(app, fn_sel("sendAction:to:from:"), fn_sel("newDocument:"), NULL, NULL);
+                }
+            } else if (g_ticks == 35) {
+                CGRect (*fn_frame)(void*, void*) = (CGRect (*)(void*, void*))dlsym(RTLD_DEFAULT, "objc_msgSend_stret");
+                long (*fn_msg0_l)(void*, void*) = dlsym(RTLD_DEFAULT, "objc_msgSend");
+                double (*fn_fpret)(void*, void*) = (double (*)(void*, void*))dlsym(RTLD_DEFAULT, "objc_msgSend_fpret");
+                void (*fn_msg1_obj)(void*, void*, void*) = dlsym(RTLD_DEFAULT, "objc_msgSend");
+                void (*fn_msg1_d)(void*, void*, double) = (void (*)(void*, void*, double))dlsym(RTLD_DEFAULT, "objc_msgSend");
+                void* sel_frame = fn_sel("frame");
+                void* sel_lvl = fn_sel("level");
+                void* sel_alpha = fn_sel("alphaValue");
+                void* sel_space = fn_sel("isOnActiveSpace");
+                void* sel_key = fn_sel("isKeyWindow");
+                void* sel_wnum = fn_sel("windowNumber");
+                for (unsigned long i = 0; i < n && i < 8; i++) {
+                    void* w = fn_msg1_idx(wins, sel_idx, i);
+                    if (!w) continue;
+                    int vis = fn_msg0_b(w, sel_vis) ? 1 : 0;
+                    int spc = fn_msg0_b(w, sel_space) ? 1 : 0;
+                    int key = fn_msg0_b(w, sel_key) ? 1 : 0;
+                    long lvl = fn_msg0_l(w, sel_lvl);
+                    long wnum = fn_msg0_l(w, sel_wnum);
+                    double alpha = fn_fpret ? fn_fpret(w, sel_alpha) : -1.0;
+                    const char* wcls = fn_cls_name ? fn_cls_name(w) : "?";
+                    if (fn_frame) {
+                        CGRect f = fn_frame(w, sel_frame);
+                        fprintf(stderr, "[scanout] win[%lu] cls=%s wnum=%ld vis=%d spc=%d key=%d lvl=%ld alpha=%.2f frame=(%.0f,%.0f %.0fx%.0f)\n",
+                                i, wcls, wnum, vis, spc, key, lvl, alpha, f.origin.x, f.origin.y, f.size.width, f.size.height);
+                    }
+                    if (vis) {
+                        if (fn_msg1_d && alpha < 0.99) fn_msg1_d(w, fn_sel("setAlphaValue:"), 1.0);
+                        if (fn_msg1_obj) fn_msg1_obj(w, fn_sel("makeKeyAndOrderFront:"), NULL);
+                        fn_msg0(w, fn_sel("orderFrontRegardless"));
+                        fn_msg0(w, fn_sel("display"));
+                    }
+                }
+                fflush(stderr);
+            }
+        }
     }
     atomic_store(&g_tick_pending, 0);
 }
@@ -288,7 +355,11 @@ static void* scanout_thread(void* arg) {
         if (d != 0 && fn_w(d) > 0) break;
         usleep(250000);
     }
-    if (!d) return NULL;
+    if (!d) {
+        fprintf(stderr, "[scanout] CGMainDisplayID failed\n"); fflush(stderr);
+        return NULL;
+    }
+    fprintf(stderr, "[scanout] main display=%u %zux%zu\n", d, fn_w(d), fn_h(d)); fflush(stderr);
 
     uint32_t (*fn_cid)(void) = dlsym(RTLD_DEFAULT, "CGSMainConnectionID");
     if (!fn_cid) fn_cid = dlsym(RTLD_DEFAULT, "SLSMainConnectionID");
@@ -333,6 +404,7 @@ static void* scanout_thread(void* arg) {
 __attribute__((constructor))
 static void ghostmac_scanout_init(void) {
     unsetenv("DYLD_INSERT_LIBRARIES");
+    fprintf(stderr, "[scanout] constructor loaded\n"); fflush(stderr);
     pthread_t th;
     pthread_create(&th, NULL, scanout_thread, NULL);
     pthread_detach(th);

@@ -172,6 +172,16 @@ case "$LAUNCH_APP" in
     SESSION_APP_BIN="/System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal"
     RC_APP_CMD='exec "/System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal"'
     ;;
+  activity-monitor)
+    IS_DESKTOP_MODE="$IS_FULL_ROOTFS"
+    SESSION_APP_BIN="/System/Applications/Utilities/Activity Monitor.app/Contents/MacOS/Activity Monitor"
+    RC_APP_CMD='exec "/System/Applications/Utilities/Activity Monitor.app/Contents/MacOS/Activity Monitor"'
+    ;;
+  sysinfo)
+    IS_DESKTOP_MODE="$IS_FULL_ROOTFS"
+    SESSION_APP_BIN="/System/Applications/Utilities/System Information.app/Contents/MacOS/System Information"
+    RC_APP_CMD='exec "/System/Applications/Utilities/System Information.app/Contents/MacOS/System Information"'
+    ;;
   language-chooser)
     RC_APP_CMD='exec "/System/Library/CoreServices/Language Chooser.app/Contents/MacOS/Language Chooser" "/System/Installation/CDIS/macOS Utilities.app/Contents/MacOS/macOS Utilities" -ExternalLog YES -NSDisabledCharacterPaletteMenuItem YES'
     ;;
@@ -192,6 +202,20 @@ for bt in /sbin/mount /sbin/fsck /usr/libexec/rootless-init /usr/libexec/endpoin
     chmod +x \"/mnt/root\$bt\"
   fi
 done
+# Mount a fast ~25 MB tmpfs subset of essential Catalina system fonts so CoreText fallback
+# (without fontd) never stalls scanning 806 MB / 332 font files over virtiofs.
+if [ -d /mnt/root/System/Library/Fonts ]; then
+  mkdir -p /tmp/fonts_keep
+  for fn in SFNS.ttf SFNSItalic.ttf SFNSMono.ttf SFNSMonoItalic.ttf SFNSRounded.ttf \\
+            Helvetica.ttc HelveticaNeue.ttc HelveticaNeueDeskInterface.ttc \\
+            LucidaGrande.ttc Menlo.ttc Courier.dfont Geneva.dfont LastResort.otf \\
+            Keyboard.ttf \"Apple Symbols.ttf\"; do
+    [ -f \"/mnt/root/System/Library/Fonts/\$fn\" ] && cp -f \"/mnt/root/System/Library/Fonts/\$fn\" \"/tmp/fonts_keep/\$fn\"
+  done
+  mount -t tmpfs tmpfs /mnt/root/System/Library/Fonts
+  cp -f /tmp/fonts_keep/* /mnt/root/System/Library/Fonts/
+  chmod 644 /mnt/root/System/Library/Fonts/* 2>/dev/null || true
+fi
 # Prune noisy bare-metal/background LaunchDaemons by mounting a fast tmpfs with only core GUI/system daemons.
 mkdir -p /tmp/ld_keep
 for p in \\
@@ -234,16 +258,20 @@ chown 0:0 /mnt/root/System/Library/LaunchDaemons/*.plist
 chmod 644 /mnt/root/System/Library/LaunchDaemons/*.plist
 rm -f /mnt/root/System/Library/LaunchAgents/com.apple.tccd.plist \\
       /mnt/root/System/Library/LaunchAgents/com.apple.fontd.useragent.plist
-# Ensure /private/var/run/systemkeychaincheck.done exists even if launchd clears /var/run at boot.
-mkdir -p /mnt/root/private/var/run /mnt/root/private/var/db /mnt/root/private/tmp
+# Ensure SkyLight sees /System/Installation, plus systemkeychaincheck.done and writable root Library dirs.
+# Note: creating /etc/rc.cdrom triggered early-boot SIGSEGV (0x...8e0) in powerd/Terminal; leave absent until M4.23.
+mkdir -p /mnt/root/System/Installation /mnt/root/private/var/run /mnt/root/private/var/db /mnt/root/private/tmp \\
+         /mnt/root/var/root/Library/Preferences /mnt/root/var/root/Library/Caches
+chown -R 0:0 /mnt/root/var/root/Library 2>/dev/null || true
+chmod 755 /mnt/root/var/root /mnt/root/var/root/Library /mnt/root/var/root/Library/Preferences /mnt/root/var/root/Library/Caches 2>/dev/null || true
 : > /mnt/root/private/var/run/systemkeychaincheck.done
 chmod 644 /mnt/root/private/var/run/systemkeychaincheck.done
 [ -f /mnt/root/private/var/db/.AppleSetupDone ] || (: > /mnt/root/private/var/db/.AppleSetupDone && chmod 644 /mnt/root/private/var/db/.AppleSetupDone)
 (
   i=0
-  while [ \$i -lt 60 ]; do
+  while [ \$i -lt 90 ]; do
     [ -e /mnt/root/private/var/run/systemkeychaincheck.done ] || { : > /mnt/root/private/var/run/systemkeychaincheck.done; chmod 644 /mnt/root/private/var/run/systemkeychaincheck.done; }
-    if [ \$i -eq 15 ] || [ \$i -eq 25 ]; then
+    if [ \$i -eq 15 ] || [ \$i -eq 25 ] || [ \$i -eq 40 ] || [ \$i -eq 55 ] || [ \$i -eq 75 ]; then
       {
         echo \"=== SNAPSHOT i=\$i ===\"
         ps
@@ -282,6 +310,8 @@ if os.path.exists(ws_src):
 session_pl = {
     "Label": "com.ghostmac.catalina.session",
     "RunAtLoad": True,
+    "KeepAlive": {"SuccessfulExit": False},
+    "ThrottleInterval": 3,
     "ProcessType": "Interactive",
     "POSIXSpawnType": "App",
     "StandardOutPath": "/private/tmp/ghostmac_session.log",
@@ -290,12 +320,13 @@ session_pl = {
         "CI_ENABLE_CL_CPU": "0",
         "DYLD_NO_FIX_PREBINDING": "1",
         "OS_INSTALL": "1",
-        "HOME": "/Users/darwin",
+        "XTYPE_IGNORE_SERVER": "1",
+        "HOME": "/var/root",
     },
     "ProgramArguments": [
         "/bin/sh",
         "-c",
-        f'echo "[session] starting {app_bin}"; sleep 4; echo "[session] exec {app_bin}"; DYLD_INSERT_LIBRARIES=/usr/local/lib/libghostmac_scanout.dylib exec "{app_bin}"',
+        f'echo "[session] starting {app_bin}"; sleep 12; echo "[session] exec {app_bin}"; DYLD_INSERT_LIBRARIES=/usr/local/lib/libghostmac_scanout.dylib exec "{app_bin}"',
     ],
 }
 with open(os.path.join(out_dir, "com.ghostmac.catalina.session.plist"), "wb") as f:
