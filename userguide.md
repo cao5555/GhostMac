@@ -56,7 +56,7 @@ GhostMac does **not** redistribute macOS installers, firmware, or proprietary Ap
 
 ### Option A: Pre-Built `GhostMac.app` Preview Release
 
-1. Download the latest `.dmg` or `.tar.gz` from [GitHub Releases (`v0.1.0`)](https://github.com/cao5555/GhostMac/releases/tag/v0.1.0).
+1. Download the latest `.dmg` or `.tar.gz` from [GitHub Releases (`v0.2.0`)](https://github.com/cao5555/GhostMac/releases/tag/v0.2.0).
 2. Drag `GhostMac.app` into `/Applications/`.
 3. Preview builds are ad-hoc signed. If macOS Gatekeeper warns that the app cannot be opened, clear the quarantine attribute in Terminal:
    ```bash

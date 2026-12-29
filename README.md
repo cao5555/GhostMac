@@ -5,7 +5,7 @@
 **Run any Apple Silicon Mac identity — M1 through M6, including Pro, Max, and Ultra — with native Metal GPU acceleration across macOS 11 Big Sur to macOS 27.3. Plus experimental x86_64 macOS 10.15.7 Catalina via switchable Apple Linux Rosetta 2 or FEX-Emu, a native SwiftUI VM manager (`GhostMac.app`), and an optional headless Android tablet touch-display mode.**
 
 <p>
-  <a href="https://github.com/cao5555/GhostMac/releases/tag/v0.1.0"><img src="https://img.shields.io/badge/release-v0.1.0-0A84FF?style=for-the-badge&logo=github" alt="Release v0.1.0" /></a>
+  <a href="https://github.com/cao5555/GhostMac/releases/tag/v0.2.0"><img src="https://img.shields.io/badge/release-v0.2.0-0A84FF?style=for-the-badge&logo=github" alt="Release v0.2.0" /></a>
   <img src="https://img.shields.io/badge/platform-Apple%20Silicon%20M1%E2%80%93M6-1D1D1F?style=for-the-badge&logo=apple&logoColor=white" alt="Apple Silicon M1-M6" />
   <img src="https://img.shields.io/badge/host-macOS%2013%2B-30D158?style=for-the-badge&logo=apple&logoColor=white" alt="Host macOS 13+" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MITNC--1.0-5E5CE6?style=for-the-badge" alt="License MITNC-1.0" /></a>
@@ -146,7 +146,7 @@ For full memory maps, port assignments, and Rosetta 2 internals, see [docs/ARCHI
 
 ### 1. Download or Build `GhostMac.app`
 
-Pre-built preview packages (`.dmg` and `.tar.gz`) are published on [GitHub Releases (`v0.1.0`)](https://github.com/cao5555/GhostMac/releases/tag/v0.1.0). Because preview builds are ad-hoc signed, clear the quarantine attribute if Gatekeeper prompts:
+Pre-built preview packages (`.dmg` and `.tar.gz`) are published on [GitHub Releases (`v0.2.0`)](https://github.com/cao5555/GhostMac/releases/tag/v0.2.0). Because preview builds are ad-hoc signed, clear the quarantine attribute if Gatekeeper prompts:
 
 ```bash
 xattr -cr /Applications/GhostMac.app
