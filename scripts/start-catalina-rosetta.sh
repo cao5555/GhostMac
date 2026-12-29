@@ -5,7 +5,12 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 PROFILE="$ROOT_DIR/profiles/mbp16-catalina-i9.toml"
 RAM_GB=4
-DISK_PATH="$ROOT_DIR/downloads/Catalina-10.15.7-BaseSystem.dmg"
+FULL_CATALINA_ROOTFS="$ROOT_DIR/vm-base/catalina-10.15.7-rootfs"
+if [[ -f "$FULL_CATALINA_ROOTFS/System/Library/CoreServices/SystemVersion.plist" ]]; then
+  DISK_PATH="$FULL_CATALINA_ROOTFS"
+else
+  DISK_PATH="$ROOT_DIR/downloads/Catalina-10.15.7-BaseSystem.dmg"
+fi
 LAUNCH_APP=""
 TRANSLATOR_MODE="${GHOSTMAC_X86_TRANSLATOR:-auto}"
 TRANSLATOR_BIN="${GHOSTMAC_X86_TRANSLATOR_BIN:-}"
@@ -25,6 +30,16 @@ while [[ $# -gt 0 ]]; do
     *) shift ;;
   esac
 done
+
+# Prefer the extracted 15.34 GB Catalina rootfs over the Recovery BaseSystem.dmg when present
+# so desktop wallpaper, GhostMac Desktop.app, GhostMac Files.app, and all Dock icons work out of the box.
+if [[ "${GHOSTMAC_ALLOW_BASESYSTEM:-0}" != "1" ]] \
+   && [[ ! -d "$DISK_PATH" ]] \
+   && [[ "$DISK_PATH" == *BaseSystem.dmg ]] \
+   && [[ -f "$FULL_CATALINA_ROOTFS/System/Library/CoreServices/SystemVersion.plist" ]]; then
+  echo "[start-catalina-rosetta] Auto-upgraded BaseSystem.dmg -> full Catalina rootfs: $FULL_CATALINA_ROOTFS"
+  DISK_PATH="$FULL_CATALINA_ROOTFS"
+fi
 
 if [[ -z "$LAUNCH_APP" ]]; then
   if [[ -d "$DISK_PATH" ]]; then

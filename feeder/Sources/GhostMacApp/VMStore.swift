@@ -34,8 +34,33 @@ final class VMStore: ObservableObject {
         load()
         detectHostHardware()
         detectWorkspaceIfNeeded()
+        migrateCatalinaDiskPathsIfNeeded()
         applyStartupSelection()
         refreshRunningState()
+    }
+
+    nonisolated static func fullCatalinaRootfsPath(root: String) -> String? {
+        let candidate = "\(root)/vm-base/catalina-10.15.7-rootfs"
+        let plist = "\(candidate)/System/Library/CoreServices/SystemVersion.plist"
+        return FileManager.default.fileExists(atPath: plist) ? candidate : nil
+    }
+
+    private func migrateCatalinaDiskPathsIfNeeded() {
+        guard let fullRootfs = Self.fullCatalinaRootfsPath(root: workspaceRoot) else { return }
+        var changed = false
+        for idx in vms.indices {
+            let vm = vms[idx]
+            let isCatalina = vm.isX86VM && (vm.macOSVersion.contains("10.15") || vm.macOSVersion.localizedCaseInsensitiveContains("catalina"))
+            guard isCatalina else { continue }
+            let trimmed = vm.diskImagePath.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.isEmpty || trimmed.lowercased().hasSuffix("basesystem.dmg") {
+                vms[idx].diskImagePath = fullRootfs
+                changed = true
+            }
+        }
+        if changed {
+            saveVMs()
+        }
     }
 
     private func detectHostHardware() {
@@ -175,6 +200,14 @@ final class VMStore: ObservableObject {
 
         if isCatalina || isMojave {
             let preset = IdentityPreset.all.first(where: { $0.id == "mbp16-catalina-i9" }) ?? IdentityPreset.all[0]
+            let resolvedPath: String = {
+                if isCatalina,
+                   path.lowercased().hasSuffix("basesystem.dmg"),
+                   let fullRootfs = Self.fullCatalinaRootfsPath(root: workspaceRoot) {
+                    return fullRootfs
+                }
+                return path
+            }()
             let vm = GhostVMConfig(
                 name: isCatalina ? "macOS 10.15.7 Catalina (Rosetta 2)" : "macOS 10.14.6 Mojave (Rosetta 2)",
                 macOSVersion: isCatalina
@@ -195,7 +228,7 @@ final class VMStore: ObservableObject {
                 panelPPI: 144,
                 dynamicIsland: .off,
                 gpuOptimization: .auto,
-                diskImagePath: path,
+                diskImagePath: resolvedPath,
                 panelPort: 27042
             )
             addVM(vm)
@@ -473,6 +506,16 @@ final class VMStore: ObservableObject {
         }
 
         let isX86Legacy = vm.isX86VM
+        let effectiveDiskPath: String = {
+            if isX86Legacy {
+                let trimmed = vm.diskImagePath.trimmingCharacters(in: .whitespacesAndNewlines)
+                if (trimmed.isEmpty || trimmed.lowercased().hasSuffix("basesystem.dmg")),
+                   let fullRootfs = Self.fullCatalinaRootfsPath(root: root) {
+                    return fullRootfs
+                }
+            }
+            return vm.diskImagePath
+        }()
         let translatorArgs: String
         if isX86Legacy {
             let bin = vm.effectiveCustomTranslatorPath.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -485,7 +528,7 @@ final class VMStore: ObservableObject {
             translatorArgs = ""
         }
         let launcherScript = isX86Legacy
-            ? "\"\(root)/scripts/start-catalina-rosetta.sh\" --profile \"\(profilePath)\" --ram-gb \(vm.memoryGB) --disk \"\(vm.diskImagePath)\"\(translatorArgs)"
+            ? "\"\(root)/scripts/start-catalina-rosetta.sh\" --profile \"\(profilePath)\" --ram-gb \(vm.memoryGB) --disk \"\(effectiveDiskPath)\"\(translatorArgs)"
             : "\"\(root)/scripts/start-ikernel-stack.sh\" --no-tablet --profile \"\(profilePath)\""
         let cmd = """
         export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"

@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 final class VMSettingsEditorState: ObservableObject {
@@ -43,6 +44,31 @@ struct VMSettingsSheet: View {
                     }
                     Stepper("CPU Cores: \(editor.vm.vcpus) vCPUs", value: $editor.vm.vcpus, in: 2...12)
                     Stepper("Virtual Disk: \(editor.vm.diskGB) GB", value: $editor.vm.diskGB, in: 32...256, step: 8)
+                }
+
+                Section("Disk Image / Rootfs") {
+                    HStack {
+                        TextField("Disk Image or Rootfs Folder", text: $editor.vm.diskImagePath)
+                        Button("Browse…") {
+                            let panel = NSOpenPanel()
+                            panel.title = "Select Disk Image or Rootfs Folder"
+                            panel.canChooseFiles = true
+                            panel.canChooseDirectories = true
+                            panel.allowsMultipleSelection = false
+                            let defaultDir = URL(fileURLWithPath: "\(store.workspaceRoot)/vm-base")
+                            if FileManager.default.fileExists(atPath: defaultDir.path) {
+                                panel.directoryURL = defaultDir
+                            }
+                            if panel.runModal() == .OK, let url = panel.url {
+                                editor.vm.diskImagePath = url.path
+                            }
+                        }
+                    }
+                    if editor.vm.isX86VM && editor.vm.diskImagePath.lowercased().hasSuffix("basesystem.dmg") {
+                        Text("BaseSystem.dmg is a Recovery image without desktop wallpaper or full apps. When vm-base/catalina-10.15.7-rootfs exists, GhostMac auto-upgrades on launch.")
+                            .font(.caption)
+                            .foregroundStyle(.orange)
+                    }
                 }
 
                 Section("Device-Tree Identity") {

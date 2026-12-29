@@ -393,7 +393,11 @@ struct CreateVMSheet: View {
                     let vmName = form.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? form.model : form.name
                     var finalDiskPath = form.localImagePath.trimmingCharacters(in: .whitespacesAndNewlines)
                     let folder = form.diskStorageFolder.trimmingCharacters(in: .whitespacesAndNewlines)
-                    if finalDiskPath.isEmpty && !folder.isEmpty {
+                    if form.selectedRelease.id == "macos-10.15-catalina-x86",
+                       (finalDiskPath.isEmpty || finalDiskPath.lowercased().hasSuffix("basesystem.dmg")),
+                       let fullRootfs = VMStore.fullCatalinaRootfsPath(root: store.workspaceRoot) {
+                        finalDiskPath = fullRootfs
+                    } else if finalDiskPath.isEmpty && !folder.isEmpty {
                         let slug = vmName
                             .replacingOccurrences(of: " ", with: "-")
                             .replacingOccurrences(of: "\"", with: "")
